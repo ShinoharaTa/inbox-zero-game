@@ -1,28 +1,33 @@
 import { describe, expect, it } from 'vitest';
-import { AUTO, BULK_BAN_DAY, CHECKPOINT_EVERY, PAGE_STEPS, REPLY_RATE, UNLOCKS, daysCount } from '../src/balance';
+import { CHECKPOINT, FEATURE_DAY, PAGE_STEPS, REPLY_RATE, UNLOCKS, cumulativeBefore, dayCount, replyCount } from '../src/balance';
 import {
-  autoLvFor, bulkAllowed, checkpointFor, dateLabel, gen, nextUnlock, pageSize, restoreAtCheckpoint, retryLabel,
-  skipTutorialQueue, tutorialDay, unlocksCrossed, type DayLog, type Notif,
+  bulkAllowed, checkpointFor, dateLabel, gen, morningUnlocks, nextUnlock, pageSize, restoreAtCheckpoint, retryLabel,
+  skipTutorialQueue, stampDate, tutorialDay, unlocksCrossed, type DayLog, type Notif,
 } from '../src/logic';
 
-describe('daysCount', () => {
-  it('follows the table and keeps going past it', () => {
-    expect([1, 2, 3].map(daysCount)).toEqual([20, 100, 500]);
-    expect(daysCount(4)).toBeGreaterThan(daysCount(3));
-    expect(Number.isFinite(daysCount(30))).toBe(true);
-  });
-});
+const BULK_BAN_DAY = FEATURE_DAY.bulkBan;
 
 describe('gen', () => {
-  for (const day of [1, 2, 3, 4]) {
+  for (const day of [1, 2, 3, 4, 7]) {
     it(`Day ${day}: count, reply share, unique ids`, () => {
       const g = gen(day);
-      expect(g).toHaveLength(daysCount(day));
-      expect(g.filter(n => n.kind === 'reply')).toHaveLength(Math.round(daysCount(day) * REPLY_RATE));
+      expect(g).toHaveLength(dayCount(day));
+      expect(g.filter(n => n.kind === 'reply')).toHaveLength(day === 1 ? Math.round(dayCount(1) * REPLY_RATE) : replyCount(day));
       expect(new Set(g.map(n => n.id)).size).toBe(g.length);
       expect(g.slice(0, 2).some(n => n.kind === 'reply')).toBe(false);
     });
   }
+  it('Day 3-: exactly 2 of the replies are 母, and only replies are flagged', () => {
+    for (const day of [3, 6, 10]) {
+      const g = gen(day);
+      expect(g.filter(n => n.mom)).toHaveLength(2);
+      expect(g.filter(n => n.mom).every(n => n.kind === 'reply' && n.t === '母')).toBe(true);
+      expect(g.filter(n => n.kind === 'reply' && !n.mom).some(n => n.t === '母')).toBe(false);
+    }
+  });
+  it('the tutorial reply is 母', () => {
+    expect(tutorialDay().three.find(n => n.id === 't-b')?.mom).toBe(true);
+  });
   it('same seed gives the same order', () => {
     expect(gen(3)).toEqual(gen(3));
     expect(gen(2, true)).toEqual(gen(2, true));
@@ -38,28 +43,30 @@ describe('progression', () => {
     expect([0, 29, 30, 79, 80, 199, 200, 5000].map(pageSize)).toEqual([5, 5, 10, 10, 20, 20, 100, 100]);
     for (const [at, n] of PAGE_STEPS) expect(pageSize(at)).toBe(n);
   });
-  it('auto-read levels', () => {
-    expect(autoLvFor(0)).toBe(0);
-    expect(autoLvFor(39)).toBe(0);
-    for (let i = 1; i < AUTO.length; i++) {
-      const at = AUTO[i]![0];
-      expect(autoLvFor(at)).toBe(i);
-      expect(autoLvFor(at - 1)).toBe(i - 1);
-    }
-  });
-  it('bulk select: from its unlock, not in the tutorial, banned from BULK_BAN_DAY', () => {
+  it('bulk select: from its unlock, not in the tutorial, banned on Day 3, back with approval', () => {
     expect(bulkAllowed(14, 1, false)).toBe(false);
     expect(bulkAllowed(15, 1, false)).toBe(true);
     expect(bulkAllowed(15, 1, true)).toBe(false);
     expect(bulkAllowed(500, BULK_BAN_DAY, false)).toBe(false);
+    expect(bulkAllowed(cumulativeBefore(4), 4, false)).toBe(true);
   });
-  it('unlocks crossed and next unlock', () => {
-    expect(unlocksCrossed(14, 15, 1).map(u => u.t)).toEqual([UNLOCKS[0].t]);
-    expect(unlocksCrossed(199, 200, 2)).toHaveLength(2);
-    expect(unlocksCrossed(0, 20, BULK_BAN_DAY).some(u => u.bulk)).toBe(false);
+  it('unlocks crossed mid-day; the ones at the day end wait for the morning', () => {
+    expect(unlocksCrossed(14, 15, 1).map(u => u.title)).toEqual([UNLOCKS[0].title]);
+    expect(unlocksCrossed(29, 30, 2).map(u => u.id)).toEqual(['page10']);
+    expect(unlocksCrossed(199, 200, 3).map(u => u.id)).toEqual(['page100']);
+    // Day 2's last notification reaches 120: nothing now, all three on Day 3's morning
+    expect(unlocksCrossed(119, 120, 2)).toEqual([]);
+    expect(morningUnlocks(3, 120).map(u => u.id)).toEqual(['bulkBan', 'template', 'auto3']);
+    expect(morningUnlocks(4, 620).map(u => u.id)).toEqual(['bulkApproval', 'auto4']);
+    expect(morningUnlocks(2, 20)).toEqual([]);
+    expect(morningUnlocks(11, cumulativeBefore(11)).map(u => u.tag)).toEqual(['延長戦 Day 11']);
+    expect(morningUnlocks(12, cumulativeBefore(12)).map(u => u.title)).toEqual(['Lv.12: 3,000 件 / 2 秒']);
+  });
+  it('next unlock', () => {
     expect(nextUnlock(0, 1)?.at).toBe(15);
-    expect(nextUnlock(0, BULK_BAN_DAY)?.at).toBe(30);
-    expect(nextUnlock(500, 3)).toBeUndefined();
+    expect(nextUnlock(20, BULK_BAN_DAY)?.at).toBe(30);
+    expect(nextUnlock(500, 3)?.at).toBe(620);
+    expect(nextUnlock(cumulativeBefore(10), 10)?.at).toBe(cumulativeBefore(11));
   });
 });
 
@@ -72,7 +79,7 @@ describe('checkpoints', () => {
     return { day: 3, startCleared: START, startReplied: START_REPLIED, initial, done };
   }
   it('interval comes from balance', () => {
-    expect(CHECKPOINT_EVERY).toBe(100);
+    expect(CHECKPOINT).toBe(100);
     expect([0, 99, 100, 101, 237].map(n => checkpointFor(n))).toEqual([0, 0, 100, 100, 200]);
   });
   it('before the first checkpoint: back to the day start', () => {
@@ -111,19 +118,19 @@ describe('tutorial', () => {
   const total = (q: Notif[], hold: Notif[], cleared: number) => q.length + hold.length + cleared;
   it('1 + 3 + rest = Day 1 count', () => {
     const t = tutorialDay();
-    expect(t.first.length + t.three.length + t.rest.length).toBe(daysCount(1));
+    expect(t.first.length + t.three.length + t.rest.length).toBe(dayCount(1));
   });
   it('skip on the lock screen: all 20 arrive at once', () => {
     const t = tutorialDay();
     const q = skipTutorialQueue(t.first, [...t.three, ...t.rest]);
-    expect(q).toHaveLength(daysCount(1));
-    expect(new Set(q.map(n => n.id)).size).toBe(daysCount(1));
+    expect(q).toHaveLength(dayCount(1));
+    expect(new Set(q.map(n => n.id)).size).toBe(dayCount(1));
     expect(q.some(n => n.id === 't-b' && n.kind === 'reply')).toBe(true);
   });
   it('skip after clearing the first card: total stays 20', () => {
     const t = tutorialDay();
     const q = skipTutorialQueue([], [...t.three, ...t.rest]);
-    expect(total(q, [], 1)).toBe(daysCount(1));
+    expect(total(q, [], 1)).toBe(dayCount(1));
   });
   it('skip after two of three arrived and one cleared: no duplicates, mother still there', () => {
     const t = tutorialDay();
@@ -131,7 +138,7 @@ describe('tutorial', () => {
     const queue = [b, a].filter(n => n !== a); // a cleared, b (mother) in the stack, c not yet arrived
     const hold = [c, ...t.rest];
     const q = skipTutorialQueue(queue, hold);
-    expect(total(q, [], 2)).toBe(daysCount(1));
+    expect(total(q, [], 2)).toBe(dayCount(1));
     expect(new Set(q.map(n => n.id)).size).toBe(q.length);
     expect(q.filter(n => n.kind === 'reply' && n.id === 't-b')).toHaveLength(1);
   });
@@ -142,5 +149,8 @@ describe('dateLabel', () => {
     expect(dateLabel(1)).toBe('12月9日 火曜日');
     expect(dateLabel(4)).toBe('12月12日 金曜日');
     expect(dateLabel(30)).toBe('1月7日 水曜日');
+  });
+  it('stamp date', () => {
+    expect(stampDate(4)).toBe('25.12.12');
   });
 });

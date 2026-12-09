@@ -1,5 +1,5 @@
 /* Share sheet: X / Bluesky / LINE / copy, with a manual-copy fallback. */
-import { FINAL_DAY } from './balance';
+import { END_DAY } from './balance';
 import { $, SP_SOFT, env, fmt } from './dom';
 import { S, rec, recBump, recSave } from './state';
 
@@ -11,8 +11,10 @@ export function shareOpen(ctx: ShareCtx): void {
   recBump(); recSave();
   const d = rec.bestDay || S.day, c = rec.bestCleared;
   const head = { fail: '既読スルーで終了', day: `Day ${S.day} をクリア`, end: '通知ゼロを達成' }[ctx];
-  const text = ctx === 'end' || (rec.allClear && ctx !== 'fail')
-    ? `${FINAL_DAY} 日間で通知を ${fmt(c)} 件消化して、通知ゼロを達成しました。#通知ゼロ`
+  const text = d > END_DAY && ctx !== 'end'
+    ? `通知ゼロを達成したあと、延長戦 Day ${d} まで通知を ${fmt(c)} 件消化しました。${ctx === 'fail' ? '既読スルーで終了。' : ''}#通知ゼロ`
+    : ctx === 'end' || (rec.allClear && ctx !== 'fail')
+    ? `${END_DAY} 日間で通知を ${fmt(c)} 件消化して、通知ゼロを達成しました。#通知ゼロ`
     : ctx === 'fail' ? `通知を ${fmt(c)} 件消化して Day ${d} まで到達しました。既読スルーで終了。#通知ゼロ`
       : `通知を ${fmt(c)} 件消化して Day ${d} まで到達しました。#通知ゼロ`;
   shareStr = text;

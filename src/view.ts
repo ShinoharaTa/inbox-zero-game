@@ -1,7 +1,10 @@
 /* Rendering: cards (with FLIP), the HUD, fly-out animations and the heads-up banner. */
-import { AUTO, FINAL_DAY, ENDLESS, daysCount } from './balance';
+import { END_DAY, autoLevelByLv, autoLevelFor, dayCount, type AutoLevel } from './balance';
+import { TEMPLATE_TEXT } from './content';
 import { $, SP_MOVE, SP_POP, SP_SOFT, anim, env, esc, fmt, inner } from './dom';
-import { autoLvFor, bulkAllowed, bulkBanned, dateLabel, nextUnlock, pageSize, type Notif } from './logic';
+import {
+  aiSortOn, bulkAllowed, bulkBanned, countItems, dateLabel, isExtra, nextUnlock, pageSize, templateOn, type Notif,
+} from './logic';
 import { S, rec } from './state';
 
 export const els = new Map<string, HTMLElement>();
@@ -15,8 +18,11 @@ export const hooks = { onCard: (_el: HTMLElement): void => {} };
 const XSVG = '<svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7"/></svg>';
 function cardEl(n: Notif): HTMLElement {
   const el = document.createElement('article');
-  el.className = 'card'; el.dataset.id = n.id;
-  el.innerHTML = `<div class="cv"><div class="chk"></div><div class="ic" style="--h:${n.h}">${esc(n.g)}</div><div class="mk"></div><div class="bd"><div class="meta"><span class="app">${esc(n.app)}</span><span class="tm">${n.time}</span></div><div class="ttl">${esc(n.t)}</div>${n.b ? `<div class="txt">${esc(n.b)}</div>` : ''}${n.kind !== 'plain' ? '<div class="act"><button class="b-reply" data-a="reply">返信</button></div>' : ''}<div class="sent">${esc(n.rep || '了解です！')}</div></div><button class="x" data-a="x" aria-label="この通知を消す"><i>${XSVG}</i></button></div>`;
+  const k = n.group ? n.group.length : 0, need = n.kind === 'reply' && aiSortOn(S.day);
+  el.className = 'card' + (k ? ' grp' : ''); el.dataset.id = n.id;
+  const tm = k ? `<span class="cnt">×${k}</span>` : `<span class="tm">${n.time}</span>`;
+  const body = k ? `ほか ${k - 1} 件` : n.b;
+  el.innerHTML = `<div class="cv"><div class="chk"></div><div class="ic" style="--h:${n.h}">${esc(n.g)}</div><div class="mk"></div><div class="bd"><div class="meta">${need ? '<span class="need">要返信</span>' : ''}<span class="app">${esc(n.app)}</span>${tm}</div><div class="ttl">${esc(n.t)}</div>${body ? `<div class="txt">${esc(body)}</div>` : ''}${n.kind !== 'plain' ? '<div class="act"><button class="b-reply" data-a="reply">返信</button></div>' : ''}<div class="sent">${esc(n.rep || '了解です！')}</div><div class="re"></div></div><button class="x" data-a="x" aria-label="${k ? `この ${k} 件を消す` : 'この通知を消す'}"><i>${XSVG}</i></button></div>`;
   hooks.onCard(el);
   return el;
 }
@@ -70,11 +76,14 @@ function clockFor(p: number): string {
 let lastLeft: number | null = null;
 /** Next hud() sets the counter without the pop animation. */
 export function resetCounterPop(): void { lastLeft = null; }
-export const curAutoLv = (): number => S.autoForced != null ? S.autoForced : autoLvFor(S.cleared);
-const isLastDay = (day: number): boolean => !ENDLESS && day >= FINAL_DAY;
+export const curAuto = (): AutoLevel | null => (S.autoForced != null ? autoLevelByLv(S.autoForced) : autoLevelFor(S.cleared, S.day));
+export const curAutoLv = (): number => curAuto()?.lv ?? 0;
+const isLastDay = (day: number): boolean => day === END_DAY;
+/** Notifications not yet counted (summary cards count as their members). */
+export const itemsLeft = (): number => countItems(S.queue) + (S.pend || 0) + countItems(S.hold);
 
 export function hud(): void {
-  const N = daysCount(S.day), left = S.queue.length + (S.pend || 0) + S.hold.length, arrived = S.queue.length + (S.pend || 0), p = 1 - left / N, ps = pageSize(S.cleared);
+  const qItems = countItems(S.queue), N = dayCount(S.day), left = qItems + (S.pend || 0) + countItems(S.hold), arrived = qItems + (S.pend || 0), p = 1 - left / N, ps = pageSize(S.cleared);
   const inTut = !!S.tut && S.tut < 4;
   const shown = inTut ? arrived : left;
   $('#left').textContent = fmt(shown); $('#total').textContent = fmt(N); $('#totWrap').hidden = inTut;
@@ -86,7 +95,7 @@ export function hud(): void {
   lastLeft = shown;
   const bd = $('#badge'); bd.textContent = shown > 999 ? '999+' : String(shown); bd.toggleAttribute('data-zero', shown === 0);
   const t = S.ending ? '23:58' : clockFor(p); $('#clock').textContent = t; $('#mini').textContent = t;
-  $('#date').textContent = dateLabel(S.day);
+  $('#date').innerHTML = esc(dateLabel(S.day)) + (isExtra(S.day) ? ' <span class="ext">延長戦</span>' : '');
   $('#dayline').textContent = left ? `Day ${S.day} ・ 通知 ${fmt(left)} 件` : `Day ${S.day} ・ すべて消化しました`;
   const cl = (x: number) => String(Math.max(0, Math.min(1, x)));
   $('#wpM').style.opacity = cl(1 - 2 * p); $('#wpE').style.opacity = cl(1 - Math.abs(2 * p - 1));
@@ -109,30 +118,38 @@ export function hud(): void {
   $('#banChip').hidden = !bulkBanned(S.day);
   $('#thickBar').style.transform = `scaleX(${left / N})`;
   const nx = nextUnlock(S.cleared, S.day);
-  $('#nextLab').textContent = `累計 ${fmt(S.cleared)} 件` + (nx ? ` ・ 次の解禁まで ${nx.at - S.cleared}` : '');
-  const rest = Math.max(0, arrived - Math.min(ps, arrived)), pile = $('#pile');
+  $('#nextLab').textContent = `累計 ${fmt(S.cleared)} 件` + (nx ? ` ・ 次の解禁まで ${fmt(nx.at - S.cleared)}` : '');
+  const rest = Math.max(0, arrived - countItems(S.queue.slice(0, ps))), pile = $('#pile');
   const layers = rest ? Math.min(8, 1 + Math.floor(Math.log2(rest + 1))) : 0;
   let h = '';
   for (let i = 0; i < layers; i++) h += `<div class="ly" style="width:${96 - i * 5}%;opacity:${1 - i * 0.09}"></div>`;
   pile.innerHTML = rest ? h + `<div class="lbl">束の残り ${fmt(rest)} 件</div>` : '';
   $('#empty').classList.toggle('show', left === 0);
-  $('#emptySub').textContent = isLastDay(S.day) ? `${FINAL_DAY} 日分、すべて消化しました` : '今日の通知をすべて消化しました。そろそろ寝ましょう';
+  $('#emptySub').textContent = isLastDay(S.day) ? `${END_DAY} 日分、すべて消化しました` : '今日の通知をすべて消化しました。そろそろ寝ましょう';
   const ns = S.sel.size, go = $<HTMLButtonElement>('#bGo');
   go.disabled = !ns; go.textContent = ns ? `まとめて消す（${ns}）` : 'まとめて消す';
   const vis = S.queue.slice(0, ps); $('#bAll').textContent = vis.length && vis.every(n => S.sel.has(n.id)) ? '全解除' : '全選択';
   autoHud();
+  tplHud(left);
+}
+
+export function tplHud(left = itemsLeft()): void {
+  const a = curAuto(), on = templateOn(S.day) && !S.tut && !!a && a.templateCap > 0 && left > 0;
+  B.classList.toggle('has-tpl', on);
+  if (!on || !a) return;
+  $('#tplN').textContent = '×' + fmt(a.templateCap);
+  $('#tplB').setAttribute('aria-label', `定型返信「${TEMPLATE_TEXT}」を上から ${a.templateCap} 件に送る`);
 }
 
 let lastReady = true, cdRAF = 0;
 export function markCooldownStarted(): void { lastReady = false; }
 export function autoHud(): void {
-  const lv = curAutoLv(), b = $('#autoB');
-  const left = S.queue.length + S.pend + S.hold.length;
+  const a = curAuto(), lv = a?.lv ?? 0, b = $('#autoB');
+  const left = itemsLeft();
   B.classList.toggle('has-auto', !!lv && !S.tut && (left > 0 || S.pend > 0));
   const dl = document.getElementById('dbgLv'); if (dl) dl.textContent = String(lv);
-  const a = AUTO[lv];
-  if (!lv || !a) return;
-  const [, cnt, cd] = a;
+  if (!a) return;
+  const cnt = fmt(a.count), cd = a.cooldownSec;
   const now = performance.now(), rem = Math.max(0, S.cdUntil - now), ready = rem <= 0;
   b.classList.toggle('cd', !ready);
   $('#autoFill').style.setProperty('--p', String(ready ? 1 : 1 - rem / S.cdTotal));
@@ -149,8 +166,8 @@ export function autoHud(): void {
 export interface FlyOpts { dir?: number; x?: number; v?: number; top?: number; w?: number; dur?: number; delay?: number }
 export function flyOut(el: HTMLElement, how: string, o: FlyOpts = {}): void {
   const cv = inner(el);
-  const vis = cv.getBoundingClientRect().top - el.getBoundingClientRect().top; // where the inner visibly is (mid-spring)
-  const top = o.top ?? el.offsetTop + vis, w = o.w ?? el.offsetWidth;
+  // where the inner visibly is (mid-spring). Bursts pass `top` measured beforehand, so many cards don't thrash layout.
+  const top = o.top ?? el.offsetTop + cv.getBoundingClientRect().top - el.getBoundingClientRect().top, w = o.w ?? el.offsetWidth;
   el.classList.add('out'); el.style.top = top + 'px'; el.style.width = w + 'px';
   cv.getAnimations().forEach(a => a.cancel()); el.getAnimations().forEach(a => a.cancel());
   let a: Animation;
@@ -160,7 +177,7 @@ export function flyOut(el: HTMLElement, how: string, o: FlyOpts = {}): void {
     const dur = Math.max(140, Math.min(320, Math.abs(dist) / v));
     a = el.animate([{ transform: `translateX(${x0}px) rotate(${x0 / 28}deg)` }, { transform: `translateX(${dir * (w + 80)}px) rotate(${(dir * (w + 80)) / 28}deg)`, opacity: 0.9 }], { duration: dur, easing: 'cubic-bezier(.25,.7,.4,1)', fill: 'forwards' });
   } else if (how === 'reply') {
-    a = el.animate([{ transform: 'none', offset: 0 }, { transform: 'translateY(-2px) scale(1.02)', offset: 0.45, easing: 'cubic-bezier(.5,0,.9,.4)' }, { transform: 'translateY(-70px) scale(.86)', opacity: 0 }], { duration: 560, fill: 'forwards' });
+    a = el.animate([{ transform: 'none', offset: 0 }, { transform: 'translateY(-2px) scale(1.02)', offset: 0.45, easing: 'cubic-bezier(.5,0,.9,.4)' }, { transform: 'translateY(-70px) scale(.86)', opacity: 0 }], { duration: o.dur || 560, delay: o.delay || 0, fill: 'forwards' });
   } else { // 'x' / 'bulk' / 'auto': press in, then flung sideways
     const dir = o.dir || 1;
     a = el.animate([

@@ -8,6 +8,8 @@ export const S = {
   failed: null as Notif | null, streak: 0, last: 0, long: false, ending: false,
   tut: 0, tutThree: [] as Notif[], tutRest: [] as Notif[], tutLeft3: 0, tutReady: false, warnUntil: 0,
   autoForced: null as number | null, cdUntil: 0, cdTotal: 1,
+  /** awkward reply / approval stamp: every action waits until this (performance.now()) */
+  freezeUntil: 0,
   log: { day: 1, startCleared: 0, startReplied: 0, initial: [], done: [] } as DayLog,
 };
 

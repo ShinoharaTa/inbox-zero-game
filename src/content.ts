@@ -60,3 +60,9 @@ export const REPLY: readonly ReplyRow[] = [
 /** Worst-case copy for the DBG 長い文言 toggle. */
 export const LONG_T: readonly string[] = ['株式会社グローバルソリューションズ・ホールディングス 営業本部 第二営業部 部長代理 山本','Supercalifragilisticexpialidocious_notification_center_test@example.com'];
 export const LONG_B = '来週月曜日に予定されている四半期レビュー会議の件で、事前に共有いただいた資料の第三章から第五章にかけての数値の整合性について、いくつか確認させていただきたい点がございます。';
+
+/** What the template reply (and auto-reply) sends. */
+export const TEMPLATE_TEXT = '承知しました';
+/** The other side's puzzled answer to an awkward template reply. 母 has her own line. */
+export const AWKWARD: readonly string[] = ['……？', 'なにを？', '？？？', 'はい？', 'え、何の件ですか？'];
+export const AWKWARD_MOM = 'なにが？';
