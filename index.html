@@ -9,7 +9,6 @@
 <meta property="og:type" content="website">
 <meta property="og:title" content="通知を消化する">
 <meta property="og:description" content="届き続ける通知を、スワイプか ✗ で消していくジョークゲーム。返信が要る通知を消すと既読スルーで失敗。">
-<link rel="stylesheet" href="/src/style.css">
 </head>
 <body>
 <div id="phone">
@@ -60,7 +59,8 @@
       <button class="go" id="bGo" disabled>まとめて消す</button>
       <button class="all" id="bCancel">終了</button>
     </div>
-    <div class="dock" id="dock"><button class="auto-b" id="autoB" aria-label="自動既読"><span class="fill" id="autoFill"></span><span class="gl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.3l2.6 2.6 5-5.4"/></svg></span><span class="lab"><b id="autoS">自動既読</b><small id="autoLv">Lv.1 ・ 消してよい通知だけ</small></span><span class="n" id="autoN">×5</span></button></div>
+    <div class="hanko" id="hanko" aria-hidden="true"><b>承認</b><i id="hankoDate">25.12.12</i><b>部長</b></div>
+    <div class="dock" id="dock"><button class="tpl-b" id="tplB" aria-label="定型返信"><span class="gl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.5 7 0 0 1-10.6 6.4L4.5 19.5l1.4-3.9A7 7 0 0 1 4.5 11.5a7.75 7 0 0 1 15.5 0Z"/></svg></span><span class="lab"><b>定型返信</b><small>上から「承知しました」</small></span><span class="n" id="tplN">×10</span></button><button class="auto-b" id="autoB" aria-label="自動既読"><span class="fill" id="autoFill"></span><span class="gl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.3l2.6 2.6 5-5.4"/></svg></span><span class="lab"><b id="autoS">自動既読</b><small id="autoLv">Lv.1 ・ 消してよい通知だけ</small></span><span class="n" id="autoN">×5</span></button></div>
   </section>
 
   <div class="banner" id="banner" role="status"><div class="ic un" id="bnIc">!</div><div class="bd"><div class="meta"><span class="tag" id="bnTag">新機能が解禁</span><span class="tm">今</span></div><div class="ttl" id="bnTtl"></div><div class="txt" id="bnTxt"></div></div></div>
@@ -102,7 +102,11 @@
     <div class="z">0</div>
     <h2>通知ゼロを達成しました</h2>
     <p id="endP"></p>
-    <button class="again" id="again">Day 1 からもう一度</button>
+    <p class="end2" id="endP2"></p>
+    <div class="endBtns" id="endBtns">
+      <button class="again" id="extra">延長戦へ（Day 11）</button>
+      <button class="again sub" id="again">Day 1 からもう一度</button>
+    </div>
     <button class="ghost" id="eShare" style="padding:0 18px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>記録をシェア</button>
   </div>
 
