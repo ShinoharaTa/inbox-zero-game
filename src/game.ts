@@ -1,78 +1,147 @@
-/* Game flow: removing cards, bulk / auto-read / template reply, failure + checkpoints, and the day / night cycle. */
-import { APPROVAL_SEC, AWKWARD_FREEZE_SEC, END_DAY, FEATURE_DAY, FX, bulkMode, dayCount, type Unlock } from './balance';
-import { TEMPLATE_TEXT } from './content';
-import { $, SP_MOVE, SP_POP, SP_SOFT, anim, env, esc, fmt, inner } from './dom';
+/* Game flow: removing cards, auto-read, the bulk, template replies, anger and failure, and the day change (docs/balance.md 4-9). */
+import { BULK_AT, END_DAY, FX, LAST_DAY, MOM, STACK, TL, cumulativeBefore, dayParams, dayTotal, fmt, swipeOf, templateCap } from './balance';
+import { FAIL_COPY, TEMPLATE_AWK, TEMPLATE_TEXT } from './content';
+import { $, SP_POP, env, esc, inner } from './dom';
 import {
-  arrangeDay, autoReplyOn, awkwardLine, burstPlan, checkpointFor, countItems, dateLabel, gen, members, morningUnlocks,
-  pageSize, planAutoRead, planAutoReply, planTemplate, restoreAtCheckpoint, retryLabel, stampDate, templateOn, tutorialDay,
-  unlocksCrossed, weight, type Notif,
+  angerAdd, angerFull, angerOnIgnore, angerOnReply, bulkAllowed, bulkBanned, bulkTake, burstPlan, countItems, dateLabel, dayChange,
+  followUp, followUpAt, gen, makeCard, manual, momNudgeDue, morningSteps, needsReply, nextSwipe, nightCool, rng, tutorialDay,
+  unlockSteps, wallpaper, weight, type IgnoreHow, type Notif, type Step,
 } from './logic';
-import { S, rec, recBump, recSave } from './state';
-import { softFail, stopNudge, tutAfterClear, tutOnOpen } from './tutorial';
+import { S, rec, recSave } from './state';
+import { softFail, stopNudge, tutAfterClear, tutBegin } from './tutorial';
 import {
-  B, banner, cards, clearCards, curAuto, els, flyOut, hooks, hud, list, markCooldownStarted, measure, phone,
-  resetCounterPop, sync, type FlyOpts,
+  banner, bulkShow, cards, clearCards, clearFx, comboShowing, counterTarget, dropIn, els, floatText, flyOut, ghostSwipe, hideCombo,
+  holdRefill, hooks, hud, itemsLeft, measure, phone, placeThumb, refillHeld, renderBulk, setClock, showCombo, swipeIv, sync,
+  updateGauges, type FlyOpts,
 } from './view';
 
-/* ---------- freeze (awkward reply, approval stamp): every action waits ---------- */
-const frozen = (): boolean => performance.now() < S.freezeUntil;
-const blocked = (): boolean => !!S.failed || S.ending || frozen();
-let unfreezeT = 0;
-function freeze(sec: number): void {
-  S.freezeUntil = Math.max(S.freezeUntil, performance.now() + sec * 1000);
-  B.classList.add('is-frozen');
-  clearTimeout(unfreezeT);
-  unfreezeT = window.setTimeout(() => B.classList.remove('is-frozen'), S.freezeUntil - performance.now() + 10);
+const playing = (): boolean => S.phase === 'play';
+
+/* ---------- counting ---------- */
+/** Count cards as processed (`true` = the card got a reply), plus `extra` notifications with no card (the bulk's pool share). */
+export function countCards(entries: readonly (readonly [Notif, boolean])[], extra = 0): void {
+  let k = extra;
+  for (const [n, replied] of entries) { k += weight(n); if (replied) S.replied++; }
+  if (!k) return;
+  const a = S.cleared;
+  S.cleared += k;
+  if (S.day === 1 && a < BULK_AT && S.cleared >= BULK_AT && !S.tut) {
+    banner({ tag: '新機能が解禁', t: '一括既読が使えます', b: '画面下のボタンで、見えている通知をまとめて既読に。返信が要る通知が混ざっていないか、よく見て。' });
+  }
+  hud();
+  if (S.tut) { tutAfterClear(); return; }
+  if (playing() && itemsLeft() === 0) dayClear();
+}
+export function countOne(n: Notif, replied = false): void { countCards([[n, replied]]); }
+
+let streakT = 0;
+function streakTick(k: number): void {
+  const now = performance.now(); S.streak = now - S.last < 1400 ? S.streak + k : k; S.last = now;
+  if (S.streak >= 3 && manual(S.day)) {
+    showCombo(`${fmt(S.streak)} 連続`, 'streak');
+    clearTimeout(streakT); streakT = window.setTimeout(() => hideCombo('streak'), 1400);
+  }
 }
 
-/* ---------- core actions ---------- */
-export function complete(id: string, how: string, o: FlyOpts = {}): void {
-  if (blocked()) return;
+/* ---------- Day 6-: the pool becomes cards one swipe at a time ---------- */
+let rand = rng(1);
+function refill(): void {
+  if (manual(S.day) || refillHeld()) return;
+  while (S.queue.length < STACK && S.pool > 0) {
+    const c = makeCard(S.day, S.pool, rand(), S.seq++, S.long);
+    if (!c) break;
+    S.pool -= weight(c);
+    S.queue.push(c);
+  }
+}
+/** +N next to a card leaving (Day 6-), and the AI's reply on its decoration cards. */
+function leaveFloat(n: Notif, r: DOMRect | null, dir = 1): void {
+  if (manual(S.day) || !r) return;
+  floatText('+' + fmt(weight(n)), dir > 0 ? r.right - 70 + Math.random() * 50 : r.left + 20 + Math.random() * 50, r.top + r.height * (0.3 + Math.random() * 0.5));
+  if (n.ai && n.rep && swipeIv() >= FX.ghostIv) floatText(`${n.t}へ「${n.rep}」`, r.left + r.width / 2, r.top - 8, 'ai', FX.aiFloatMs);
+}
+
+/* ---------- anger (Day 1-5) ---------- */
+function addAnger(n: Notif, d: number, cause: 'ignore' | 'template'): void {
+  const p = n.t;
+  if (!manual(S.day) || S.tut) return;
+  const v = angerAdd(S.anger[p] ?? 0, d);
+  S.anger[p] = v;
+  updateGauges();
+  if (angerFull(p, v) && S.phase === 'play') fail(n, cause);
+}
+/** Cleared without a reply: debt, anger, and a follow-up further down the stack. 母's nudges do nothing. */
+function ignored(n: Notif, how: IgnoreHow): void {
+  if (!manual(S.day) || S.tut || !needsReply(n) || n.nudge) return;
+  const st = angerOnIgnore(n.t, how, S.debt, !!n.ask);
+  S.debt += st.debt;
+  if (st.insert) {
+    const ask = (S.asks[n.t] ?? 0) + 1;
+    S.asks[n.t] = ask;
+    S.queue.splice(followUpAt(n.t, S.queue.length), 0, followUp(n, ask, 'f' + S.seq++));
+  }
+  addAnger(n, st.anger, 'ignore');
+}
+function answered(n: Notif, how: 'hand' | 'template'): void {
+  if (!manual(S.day) || S.tut || !needsReply(n)) return;
+  const st = angerOnReply(n.t, how, !!n.ask && !n.nudge);
+  S.debt = Math.max(0, S.debt + st.debt);
+  addAnger(n, st.anger, 'template');
+}
+/** 母 answered by hand: her 「おーい！」 cards go with it. */
+function takeNudges(): Notif[] {
+  const out = S.queue.filter(n => n.nudge);
+  if (!out.length) return out;
+  S.queue = S.queue.filter(n => !n.nudge);
+  for (const n of out) { const el = els.get(n.id); if (el) { el.classList.add('replied'); flyOut(el, 'reply', { delay: env.rm ? 0 : 160 }); } }
+  return out;
+}
+function momTick(now: number): void {
+  if (!manual(S.day) || S.tut || !playing()) { S.momSeen = 0; return; }
+  const onScreen = S.queue.slice(0, STACK).some(n => n.mom && needsReply(n) && !n.nudge);
+  if (!onScreen) { S.momSeen = 0; return; }
+  if (!S.momSeen) { S.momSeen = now; return; }
+  if (!momNudgeDue(S.momSeen, now, S.queue.filter(n => n.nudge).length)) return;
+  S.momSeen = now;
+  const src = S.queue.find(n => n.mom)!, ask = (S.asks[MOM] ?? 0) + 1;
+  S.asks[MOM] = ask;
+  const f: Notif = { ...followUp(src, ask, 'n' + S.seq++), nudge: true };
+  delete f.ask;
+  const before = measure();
+  S.queue.unshift(f);
+  sync(before);
+}
+
+/* ---------- by hand: ✗, swipe, reply ---------- */
+export function complete(id: string, how: 'x' | 'swipe' | 'reply', o: FlyOpts = {}): void {
+  if (!playing()) return;
   const i = S.queue.findIndex(n => n.id === id);
   if (i < 0) return;
   const n = S.queue[i], el = els.get(id);
-  if (!el) return;
+  if (!el || el.classList.contains('taken')) return;
   if (S.tut && n.kind === 'reply' && how !== 'reply') { softFail(el, how, o); return; }
+  if (how === 'reply' && !manual(S.day)) return; // Day 6-: the AI replies; a tap does nothing
+  const r = manual(S.day) ? null : inner(el).getBoundingClientRect();
   const before = measure();
-  S.queue.splice(i, 1); S.sel.delete(id);
+  S.queue.splice(i, 1);
+  let gone: Notif[] = [n];
   if (how === 'reply') {
     el.classList.add('replied');
+    if (n.mom) gone = gone.concat(takeNudges());
+    answered(n, 'hand');
     setTimeout(() => { const b = measure(); flyOut(el, 'reply'); sync(b); }, env.rm ? 0 : 220);
-  } else { flyOut(el, how, o); sync(before); }
-  if (how !== 'reply' && n.kind === 'reply') { fail(n, false); return; }
-  countOne(n, how === 'reply');
-}
-/** Count cards as processed (a summary card = its members). `true` = the card got a reply. */
-export function countCards(entries: readonly (readonly [Notif, boolean])[]): void {
-  if (!entries.length) return;
-  const prevPS = pageSize(S.cleared), a = S.cleared;
-  let k = 0;
-  for (const [n, replied] of entries) {
-    members(n).forEach((m, i) => S.log.done.push({ id: m.id, replied: replied && i === 0 }));
-    k += weight(n);
-    if (replied) S.replied++;
+    sync(before);
+  } else {
+    flyOut(el, how, o);
+    ignored(n, how);
+    refill();
+    sync(before);
+    leaveFloat(n, r, o.dir ?? 1);
   }
-  S.cleared += k; recBump();
-  hud(); streakTick(k); unlockCheck(a, S.cleared);
-  if (pageSize(S.cleared) !== prevPS) sync(measure(), true);
-  if (S.tut) { tutAfterClear(); return; }
-  if (!S.ending && !S.queue.length && !S.hold.length && !S.pend) dayClear();
+  streakTick(weight(n));
+  if (S.phase === 'fail') return;
+  countCards(gone.map(g => [g, how === 'reply' || !!g.ai] as const));
 }
-export function countOne(n: Notif, replied = false): void { countCards([[n, replied]]); }
-let streakT = 0;
-function streakTick(k = 1): void {
-  const now = performance.now(); S.streak = now - S.last < 1400 ? S.streak + k : k; S.last = now;
-  const st = $('#streak');
-  if (S.streak >= 3) {
-    st.innerHTML = `<b>${fmt(S.streak)}</b> 連続`; st.style.opacity = '1';
-    if (!env.rm) { const s = SP_POP(); st.animate([{ transform: 'translateX(-50%) scale(1.35)' }, { transform: 'translateX(-50%) scale(1)' }], { duration: s.d, easing: s.e }); }
-    clearTimeout(streakT); streakT = window.setTimeout(() => { st.style.opacity = '0'; }, 1400);
-  }
-}
-export function unlockCheck(a: number, b: number): void {
-  for (const u of unlocksCrossed(a, b, S.day)) showUnlock(u);
-}
-const showUnlock = (u: Unlock): void => banner({ tag: u.tag, t: u.title, b: u.body });
 
 /* ---------- pointer: target is fixed at pointerdown, on the stable outer box ---------- */
 interface Press { el: HTMLElement; id: string; act: string; pid: number }
@@ -88,7 +157,7 @@ function clearPress(): void { if (press) { press.el.classList.remove('press', 'p
 function pointer(el: HTMLElement): void {
   let sx = 0, sy = 0, dx = 0, pid: number | null = null, drag = false, hist: [number, number][] = [];
   el.addEventListener('pointerdown', e => {
-    if (S.failed || S.ending || S.select || frozen() || e.button > 0 || el.classList.contains('out')) return;
+    if (!playing() || e.button > 0 || el.classList.contains('out') || el.classList.contains('taken')) return;
     stopNudge();
     const act = actAt(el, e);
     clearPress();
@@ -100,6 +169,7 @@ function pointer(el: HTMLElement): void {
     if (e.pointerId !== pid) return;
     const mx = e.clientX - sx, my = e.clientY - sy;
     if (!drag) {
+      if (el.classList.contains('taken')) { pid = null; clearPress(); return; }
       if (Math.abs(mx) > 8 && Math.abs(mx) > Math.abs(my) * 1.2) { drag = true; clearPress(); el.classList.add('drag'); inner(el).getAnimations().forEach(a => a.cancel()); }
       else if (Math.abs(my) > 10) { pid = null; clearPress(); return; }
       else return;
@@ -120,316 +190,434 @@ function pointer(el: HTMLElement): void {
     const fling = Math.abs(v) > 0.45 && Math.sign(v) === Math.sign(dx) && Math.abs(dx) > 24;
     el.style.transform = '';
     if (Math.abs(dx) > 110 || fling) complete(el.dataset.id!, 'swipe', { dir: Math.sign(dx) || 1, x: dx, v });
-    else { const s = SP_MOVE(); anim(el, [{ transform: `translateX(${dx}px) rotate(${dx / 28}deg)` }, { transform: 'none' }], { duration: s.d, easing: s.e }); }
+    else { el.animate([{ transform: `translateX(${dx}px) rotate(${dx / 28}deg)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(.2,1.3,.4,1)' }); }
   };
   el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
 }
 
-/* ---------- open / close / select ---------- */
-export function setOpen(v: boolean): void {
-  S.open = v; B.classList.toggle('is-open', v);
-  $('#bell').setAttribute('aria-label', v ? '通知を閉じる' : '通知を開く');
-  if (v) { clearCards(); sync(null, true); list.scrollTop = 0; }
-  else setSelect(false);
-  if (S.tut) tutOnOpen();
-}
-export function setSelect(v: boolean): void {
-  S.select = v; S.sel.clear(); B.classList.toggle('is-select', v);
-  cards.querySelectorAll('.sel').forEach(c => c.classList.remove('sel'));
-  hud();
-}
-
-/* ---------- bursts (bulk, auto-read, template reply, auto-reply) ---------- */
+/* ---------- bursts (bulk, template reply) ---------- */
 // Only the cards on screen fly; everything is counted within FX.burstMaxMs (see burstPlan).
-type How = 'bulk' | 'auto' | 'reply';
+type How = 'bulk' | 'reply';
 interface Shot { n: Notif; how: How }
-/** `t0`: when the press happened (performance.now()); the plan's times count from there. */
-function burst(shots: Shot[], { lead = 0, bad = -1, t0 = performance.now() }: { lead?: number; bad?: number; t0?: number } = {}): void {
-  if (!shots.length) return;
+/** `t0`: when the press happened (performance.now()); the plan's times count from there. `extra`: items with no card. */
+function burst(shots: Shot[], { t0 = performance.now(), extra = 0, gap }: { t0?: number; extra?: number; gap?: number } = {}): void {
+  if (!shots.length && !extra) return;
   const before = measure(), log = S.log;
   let V = 0;
   while (V < shots.length && els.has(shots[V].n.id)) V++;
-  const plan = burstPlan(shots.length, V, env.rm ? { lead: 0, gap: 0, countDelay: 0 } : { lead, maxMs: FX.burstMaxMs - FX.burstSlackMs });
-  // read every card's geometry first, then write: no layout thrash with 100 cards
+  const plan = burstPlan(shots.length + (extra ? 1 : 0), V, env.rm ? { lead: 0, gap: 0, countDelay: 0 } : { gap, maxMs: FX.burstMaxMs - FX.burstSlackMs });
+  // read every card's geometry first, then write
   const geo = shots.slice(0, V).map(s => {
     const el = els.get(s.n.id)!;
     return [el, el.offsetTop + inner(el).getBoundingClientRect().top - el.getBoundingClientRect().top, el.offsetWidth] as const;
   });
   geo.forEach(([el, top, w], i) => {
     const how = shots[i].how;
-    if (how === 'bulk') el.classList.add('bk');
     if (how === 'reply') { el.querySelector('.sent')!.textContent = TEMPLATE_TEXT; el.classList.add('replied'); }
-    flyOut(el, how, { dir: 1, top, w, dur: how === 'reply' ? 480 : how === 'auto' ? 340 : 380, delay: plan.fly[i] + (how === 'reply' && !env.rm ? 160 : 0) });
+    el.classList.add('taken');
+    flyOut(el, how === 'bulk' ? 'blast' : 'reply', { top, w, i, dur: how === 'reply' ? 480 : undefined, delay: plan.fly[i] + (how === 'reply' && !env.rm ? 160 : 0) });
   });
   const ids = new Set(shots.map(s => s.n.id));
   S.queue = S.queue.filter(n => !ids.has(n.id));
-  S.pend += countItems(shots.map(s => s.n)); S.sel.clear();
+  S.pend += countItems(shots.map(s => s.n)) + extra;
   sync(before);
+  const all = shots.length;
   for (const st of plan.steps) setTimeout(() => {
-    if (S.failed || S.log !== log) return;
-    const part = shots.slice(st.from, st.to), stop = bad >= st.from && bad < st.to ? bad - st.from : -1;
-    const ok = stop >= 0 ? part.slice(0, stop) : part;
-    S.pend -= countItems(part.slice(0, stop >= 0 ? stop + 1 : part.length).map(s => s.n));
-    countCards(ok.map(s => [s.n, s.how === 'reply'] as const));
-    if (stop >= 0) { fail(part[stop].n, true); hud(); }
+    if (S.log !== log || S.phase === 'fail') return;
+    const part = shots.slice(st.from, Math.min(st.to, all)), last = st.to >= all + (extra ? 1 : 0);
+    const k = last ? extra : 0;
+    S.pend -= countItems(part.map(s => s.n)) + k;
+    countCards(part.map(s => [s.n, s.how === 'reply' || !!s.n.ai] as const), k);
   }, Math.max(0, st.at - (performance.now() - t0)));
 }
 
-/* ---------- auto-read (+ auto-reply from Day 9) ---------- */
-function autoFire(): void {
+/* ---------- template reply (Day 3-5) ---------- */
+function nope(el: HTMLElement): void {
+  if (!env.rm) el.animate([{ transform: 'rotate(-6deg)' }, { transform: 'rotate(6deg)' }, { transform: 'none' }], { duration: 220 });
+}
+function templateFire(): void {
   const t0 = performance.now();
-  if (blocked()) return;
-  const a = curAuto();
-  if (!a) return;
-  const b = $('#autoB');
-  if (S.cdUntil > performance.now()) { if (!env.rm) b.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-5px)' }, { transform: 'translateX(5px)' }, { transform: 'translateX(0)' }], { duration: 220 }); return; }
-  const read = planAutoRead(S.queue, a.count, S.sel); // whole pile, top first
-  const reps = autoReplyOn(S.day) && a.templateCap ? planAutoReply(S.queue, a.templateCap) : [];
-  if (!read.length && !reps.length) { if (!env.rm) b.animate([{ transform: 'rotate(-8deg)' }, { transform: 'rotate(8deg)' }, { transform: 'none' }], { duration: 260 }); return; }
-  const pick = new Map<string, How>();
-  read.forEach(n => pick.set(n.id, 'auto')); reps.forEach(n => pick.set(n.id, 'reply'));
-  const shots = S.queue.filter(n => pick.has(n.id)).map(n => ({ n, how: pick.get(n.id)! }));
-  // mark with ○ first, then fire them off like a burst
-  const marked = shots.filter(s => s.how === 'auto' && els.has(s.n.id)), step = Math.min(25, 160 / Math.max(1, marked.length));
-  marked.forEach((s, i) => {
-    const el = els.get(s.n.id)!;
-    el.classList.add('auto');
-    if (!env.rm) el.querySelector('.mk')!.animate([{ transform: 'scale(1.6)', opacity: 0 }, { transform: 'scale(1)', opacity: 1 }], { duration: 160, delay: i * step, easing: 'cubic-bezier(.2,1.4,.4,1)', fill: 'backwards' });
-  });
-  burst(shots, { lead: 200, t0 });
-  S.cdTotal = a.cooldownSec * 1000; S.cdUntil = performance.now() + S.cdTotal; markCooldownStarted();
+  if (!playing() || S.tut || S.tplLeft <= 0) return;
+  const targets = S.queue.filter(n => needsReply(n) && !n.nudge).slice(0, S.tplLeft);
+  if (!targets.length) { nope($('#tplB')); return; }
+  S.tplLeft -= targets.length;
+  for (const n of targets) {
+    const el = els.get(n.id), awk = TEMPLATE_AWK[n.t];
+    if (el && awk) { el.querySelector('.re')!.textContent = `${n.t}: ${awk}`; el.classList.add('awk'); }
+  }
+  burst(targets.map(n => ({ n, how: 'reply' as const })), { t0 });
+  for (const n of targets) { answered(n, 'template'); if (S.phase === 'fail') break; }
   hud();
 }
 
-/* ---------- template reply (Day 3-) ---------- */
-function templateFire(): void {
-  const t0 = performance.now();
-  if (blocked()) return;
-  const a = curAuto();
-  if (!a || !templateOn(S.day) || !a.templateCap) return;
-  const { sent, awkward } = planTemplate(S.queue, a.templateCap);
-  burst(sent.map(n => ({ n, how: 'reply' as const })), { t0 });
-  if (awkward) awkwardReply(awkward);
+/* ---------- the bulk: the special move (docs/balance.md 5) ---------- */
+let tauUntil = 0;
+function bulkFire(): void {
+  const now = performance.now(), b = $('#bulkBig');
+  if (!playing()) return;
+  if (bulkBanned(S.day) || now < S.bulkCdUntil || now < S.busyUntil || !bulkAllowed(S.cleared, S.day, !!S.tut)) {
+    if (!env.rm) b.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(-3px)' }, { transform: 'none' }], { duration: 260 });
+    return;
+  }
+  const vis = S.queue.slice(0, STACK).filter(n => { const el = els.get(n.id); return el && !el.classList.contains('taken') && !el.classList.contains('drag'); });
+  if (!vis.length && S.pool <= 0) return;
+  let shots = vis, extra = 0;
+  if (!manual(S.day)) {
+    const p = dayParams(S.day), t = bulkTake(vis.map(weight), Math.min(p.blk, itemsLeft()), S.pool);
+    shots = vis.slice(0, t.cards); extra = t.fromPool;
+    S.pool -= extra;
+  }
+  const amount = countItems(shots) + extra;
+  const showMs = env.rm ? FX.bulkShowRmMs : FX.bulkShowMs;
+  S.busyUntil = now + showMs; S.bulkCdUntil = S.busyUntil + dayParams(S.day).bcd * 1000;
+  tauUntil = now + FX.countBulkMs;
+  holdRefill(now + (env.rm ? 50 : FX.bulkGapMs));
+  setTimeout(() => { refill(); sync(measure()); }, (env.rm ? 50 : FX.bulkGapMs) + 5);
+  bulkShow(amount);
+  showCombo('一括 +' + fmt(amount), 'blk', FX.bulkBigMs);
+  burst(shots.map(n => ({ n, how: 'bulk' as const })), { t0: now, extra, gap: FX.bulkCardGap });
+  if (manual(S.day)) {
+    const before = measure();
+    for (const n of shots) { ignored(n, 'bulk'); if (S.phase === 'fail') break; }
+    sync(before);
+  }
+  hud();
 }
-/** 「承知しました」 to something that needs no reply (or 母): it stops there, 2 s of silence, then the card goes. */
-function awkwardReply(n: Notif): void {
-  freeze(AWKWARD_FREEZE_SEC);
-  const log = S.log, el = els.get(n.id);
-  if (el) {
-    el.querySelector('.sent')!.textContent = TEMPLATE_TEXT;
-    el.querySelector('.re')!.textContent = awkwardLine(n);
-    el.classList.add('awk');
-    if (!env.rm) {
-      const s = SP_POP();
-      el.querySelector('.sent')!.animate([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: s.d, easing: s.e });
-      el.querySelector('.re')!.animate([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: s.d, easing: s.e, delay: 650, fill: 'backwards' });
+
+/* ---------- auto-read: an invisible thumb that never stops while ON (docs/balance.md 4) ---------- */
+function topFree(): HTMLElement | null {
+  for (const n of S.queue.slice(0, STACK)) {
+    const el = els.get(n.id);
+    if (el && !el.classList.contains('taken') && !el.classList.contains('drag') && !el.classList.contains('replied')) return el;
+  }
+  return null;
+}
+function autoTake(el: HTMLElement, how: 'quick' | 'swipe', o: FlyOpts): void {
+  const id = el.dataset.id!, i = S.queue.findIndex(n => n.id === id);
+  if (i < 0 || !playing()) return;
+  const n = S.queue[i], r = inner(el).getBoundingClientRect(), before = measure();
+  S.queue.splice(i, 1);
+  flyOut(el, how, o);
+  refill();
+  sync(before);
+  S.autoGain += weight(n);
+  leaveFloat(n, r);
+  countOne(n, !!n.ai);
+}
+function autoTick(now: number): boolean {
+  if (!playing() || manual(S.day) || S.tut) return false;
+  const { iv } = swipeOf(dayParams(S.day).rate);
+  if (!S.autoOn) { S.autoNext = now; return false; }
+  let guard = 0;
+  while (now >= S.autoNext && guard++ < 12) {
+    const top = topFree();
+    if (!top) { S.autoNext = now + iv; break; }
+    if (iv >= FX.ghostIv) ghostSwipe(top, iv, (pull, v) => autoTake(top, 'swipe', { dir: 1, x: pull, v }));
+    else { top.classList.add('taken'); autoTake(top, 'quick', { dur: env.rm ? 1 : Math.max(90, Math.min(200, iv * 6)) }); }
+    S.autoNext = nextSwipe(now, S.autoNext, iv);
+  }
+  return true;
+}
+function setAuto(v: boolean): void {
+  S.autoOn = v; rec.auto = v; recSave();
+  S.autoNext = performance.now();
+  hud();
+}
+
+/* ---------- the frame: auto-read, the timer, the counter, the bulk button ---------- */
+let last = performance.now(), disp = 0, shown = -1, lastBump = 0;
+function frame(now: number): void {
+  const dt = Math.min(100, now - last);
+  last = now;
+  const running = autoTick(now);
+  momTick(now);
+  if (playing()) $('#timer').textContent = ((now - S.t0) / 1000).toFixed(1);
+  if (S.phase !== 'timeline') {
+    const target = counterTarget();
+    if (disp !== target) {
+      const tau = now < tauUntil ? FX.countTauBulkMs : FX.countTauMs;
+      disp = target + (disp - target) * Math.exp(-dt / tau);
+      if (Math.abs(disp - target) < 0.5) disp = target;
+    }
+    const v = Math.round(disp);
+    if (v !== shown) {
+      if (v < shown && now - lastBump > 160 && !env.rm) { lastBump = now; const s = SP_POP(); $('#left').animate([{ transform: 'scale(1.12)' }, { transform: 'none' }], { duration: Math.min(s.d, 260), easing: s.e }); }
+      shown = v; $('#left').textContent = fmt(v);
     }
   }
-  setTimeout(() => {
-    if (S.failed || S.log !== log) return;
-    const i = S.queue.indexOf(n);
-    if (i < 0) return;
-    const before = measure();
-    S.queue.splice(i, 1);
-    const e = els.get(n.id);
-    if (e) flyOut(e, 'reply');
-    sync(before);
-    countOne(n, true);
-  }, env.rm ? 600 : AWKWARD_FREEZE_SEC * 1000);
+  const on = running && S.autoOn;
+  $('#autoToggle').classList.toggle('run', on);
+  if (on && comboShowing() !== 'blk') showCombo('自動 +' + fmt(S.autoGain), 'auto');
+  else if (!on) hideCombo('auto');
+  placeThumb(on, swipeIv());
+  renderBulk(now);
+  requestAnimationFrame(frame);
 }
-
-/* ---------- bulk (Day 4-: the 部長 stamps it first) ---------- */
-function stamp(): void {
-  const h = $('#hanko');
-  $('#hankoDate').textContent = stampDate(S.day);
-  h.classList.add('show');
-  const ms = APPROVAL_SEC * 1000, base = 'translate(-50%,-50%) rotate(-12deg)';
-  const a = env.rm
-    ? h.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: ms + 300 })
-    : h.animate([
-      { transform: `${base} scale(2.1)`, opacity: 0, easing: 'cubic-bezier(.5,0,.9,.5)' },
-      { transform: `${base} scale(.92)`, opacity: 1, offset: 0.22, easing: 'cubic-bezier(.2,.8,.2,1)' },
-      { transform: `${base} scale(1)`, opacity: 1, offset: 0.34 },
-      { transform: `${base} scale(1)`, opacity: 1, offset: 0.75 },
-      { transform: `${base} scale(1.04)`, opacity: 0 },
-    ], { duration: ms + 300 });
-  a.onfinish = () => h.classList.remove('show');
-  if (!env.rm) phone.animate([{ transform: 'none' }, { transform: 'translateY(3px)', offset: 0.3 }, { transform: 'none' }], { duration: 160, delay: ms * 0.22 });
-}
-function bulkGo(): void {
-  if (blocked()) return;
-  const ids = new Set(S.sel);
-  if (!S.queue.some(n => ids.has(n.id))) return;
-  const go = () => {
-    if (S.failed || S.ending) return;
-    const sel = S.queue.filter(n => ids.has(n.id));
-    const bad = sel.findIndex(n => n.kind === 'reply');
-    const take = bad >= 0 ? sel.slice(0, bad + 1) : sel;
-    burst(take.map(n => ({ n, how: 'bulk' as const })), { bad });
-    hud(); // select mode stays on: next round is 全選択 → まとめて消す
-  };
-  if (bulkMode(S.day) === 'approval') { freeze(APPROVAL_SEC); stamp(); setTimeout(go, APPROVAL_SEC * 1000); }
-  else go();
-}
+/** Set the counter at once (no spin). */
+export function setCounter(v: number): void { disp = v; shown = Math.round(v); $('#left').textContent = fmt(shown); }
 
 /* ---------- fail ---------- */
-let bestAtStart = 0;
-export function fail(n: Notif, bulk: boolean): void {
-  S.failed = n;
+export function fail(n: Notif, cause: 'ignore' | 'template'): void {
+  S.phase = 'fail'; S.failed = n;
+  const [h, said] = FAIL_COPY[n.t] ?? [n.head ?? '', n.follow ?? ''];
   setTimeout(() => {
-    $('#fH').textContent = bulk ? 'まとめて既読にしたのがバレました' : n.head || '';
-    $('#fWhy').textContent = bulk ? `選んだ中に「${n.t}」からの連絡が混ざっていました。` : `「${n.t}」の通知を、返信せずに消しました。`;
+    $('#fH').textContent = h;
+    $('#fWhy').textContent = cause === 'template' ? `「${n.t}」に定型文で返して、怒らせました。` : `「${n.t}」の怒りが限界に達しました。`;
     $('#fCard').innerHTML = `<div class="ic" style="--h:${n.h}">${esc(n.g)}</div><div class="bd"><div class="meta"><span class="app">${esc(n.app)}</span><span class="tm">${n.time}</span></div><div class="ttl">${esc(n.t)}</div><div class="txt">${esc(n.b)}</div></div>`;
-    $('#fBubble').textContent = n.follow || '';
+    $('#fBubble').textContent = said;
     $('#fDay').textContent = String(S.day); $('#fCount').textContent = fmt(S.cleared - S.dayStart); $('#fCum').textContent = fmt(S.cleared);
-    $('#fBest').classList.toggle('show', S.cleared > bestAtStart && S.cleared >= rec.bestCleared);
-    $('#retry').textContent = retryLabel(S.log.done.length);
     $('#fail').classList.add('show');
     if (!env.rm) {
       phone.classList.remove('shake'); void phone.offsetWidth; phone.classList.add('shake');
-      const s = SP_SOFT();
-      $('#fail .fcard').animate([{ transform: 'translateY(-30px) scale(.9)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: s.d, easing: s.e });
+      $('#fail .fcard').animate([{ transform: 'translateY(-30px) scale(.9)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 420, easing: 'cubic-bezier(.2,.9,.3,1)' });
       $('#fBubble').animate([{ transform: 'scale(.6)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 300, delay: 450, easing: 'cubic-bezier(.2,1.4,.4,1)', fill: 'backwards' });
     }
   }, env.rm ? 0 : 420);
 }
-/** Back to the last checkpoint of the day (every CHECKPOINT within the day), or the day's start. */
+/** From the day's start: the same notifications, anger as it was in the morning. */
 export function retry(): void {
-  if (checkpointFor(S.log.done.length) === 0) {
-    S.replied = S.log.startReplied;
-    startDay(S.day, S.dayStart, true, { initial: S.log.initial });
-    return;
-  }
-  const r = restoreAtCheckpoint(S.log);
-  resetDay();
-  S.cleared = r.cleared; S.replied = r.replied; S.queue = arrangeDay(r.queue, S.day); S.hold = []; S.log = r.log;
-  clearCards(); setOpen(true); hud();
+  S.anger = { ...S.angerStart }; S.replied = S.log.startReplied;
+  startDay(S.day, S.log.startCleared, { initial: S.log.initial, noTut: true });
+  runSteps(morningSteps(S.day, env.rm).filter(s => s.k === 'fill' || s.k === 'start'));
 }
 
-/* ---------- day flow ---------- */
+/* ---------- the day ---------- */
 function resetDay(): void {
-  S.pend = 0; S.failed = null; S.ending = false; S.select = false; S.sel.clear(); S.cdUntil = 0;
-  S.tut = 0; S.tutReady = false; S.warnUntil = 0; stopNudge();
-  S.freezeUntil = 0; B.classList.remove('is-frozen');
-  resetCounterPop();
-  ['#fail', '#night', '#notice', '#end', '#share'].forEach(s => $(s).classList.remove('show'));
+  S.pend = 0; S.failed = null; S.tut = 0; S.tutReady = false; S.warnUntil = 0; stopNudge();
+  S.debt = 0; S.asks = {}; S.momSeen = 0; S.autoGain = 0; S.bulkCdUntil = 0; S.busyUntil = 0; S.streak = 0;
+  holdRefill(0); clearFx(); hideCombo();
+  ['#fail', '#end', '#share'].forEach(s => $(s).classList.remove('show'));
   $('#bigcap').classList.remove('show');
-  B.classList.remove('is-select', 'is-ending');
 }
 export interface StartOpts { tut?: boolean; noTut?: boolean; initial?: Notif[] }
-export function startDay(day: number, cleared: number, open: boolean, opt: StartOpts = {}): void {
+/** Set the day up (cards not shown yet: the morning's fill shows them). */
+export function startDay(day: number, cleared: number, opt: StartOpts = {}): void {
+  day = Math.max(1, Math.min(LAST_DAY, Math.floor(day)));
   S.day = day; S.cleared = cleared; S.dayStart = cleared;
   resetDay();
-  bestAtStart = rec.bestCleared;
-  let initial: Notif[];
+  S.phase = 'timeline';
+  S.angerStart = { ...S.anger };
+  S.tplLeft = templateCap(day);
+  S.seq = 0; S.pool = 0; rand = rng(day * 104729 + 7);
+  let initial: Notif[] = [];
   if (day === 1 && (opt.tut || (!rec.tut && !opt.noTut))) {
     const t = tutorialDay(S.long);
-    S.tut = 1; S.queue = t.first; S.tutThree = t.three; S.tutRest = t.rest; S.hold = [...t.three, ...t.rest];
+    S.tut = 2; S.queue = t.first; S.tutThree = t.three; S.tutRest = t.rest; S.hold = [...t.three, ...t.rest];
     initial = [...t.first, ...t.three, ...t.rest];
-  } else { initial = (opt.initial ?? gen(day, S.long)).slice(); S.queue = arrangeDay(initial, day); S.hold = []; }
-  S.log = { day, startCleared: cleared, startReplied: S.replied, initial, done: [] };
+  } else if (manual(day)) {
+    initial = (opt.initial ?? gen(day, S.long)).slice(); S.queue = initial.slice(); S.hold = [];
+  } else {
+    S.queue = []; S.hold = []; S.pool = dayTotal(day); refill();
+  }
+  S.log = { day, startCleared: cleared, startReplied: S.replied, initial };
+  clearCards(); setCounter(0); $('#timer').textContent = '0.0';
+  hud();
+}
+/** URL / DBG: leave only `k` notifications (Day 1-5: the last k cards; Day 6-: k in the pool). */
+export function setLeft(k: number): void {
+  k = Math.max(0, Math.floor(k));
+  S.tut = 0; S.hold = []; stopNudge();
+  if (manual(S.day)) S.queue = S.queue.slice(Math.max(0, S.queue.length - k));
+  else { S.queue = []; S.pool = k; refill(); }
   clearCards();
-  setOpen(!!open); recBump(day); hud();
+  if (S.phase === 'play') { sync(null, true); if (itemsLeft() === 0) dayClear(); } else hud();
+}
+/** Straight into play (URL / DBG): cards on screen, timer running. */
+export function playNow(): void {
+  hideTimeline();
+  sync(null, true); setCounter(counterTarget());
+  begin();
+}
+function begin(): void {
+  S.phase = 'play'; S.t0 = performance.now(); S.autoNext = S.t0 + FX.autoFirstMs; S.last = 0;
+  hud();
+  if (S.tut) tutBegin();
+  if (S.day === 3) banner({ tag: 'グルチャ「同期会」', t: 'ゆうた: 一括禁止くらったってマジ？ｗ', b: 'みお: 定型返信があるじゃん。がんばれ〜' });
 }
 function dayClear(): void {
-  S.ending = true; B.classList.add('is-ending'); hud();
-  setTimeout(night, env.rm ? 300 : 1400);
+  S.phase = 'clear';
+  $('#empty').classList.remove('show');
+  stopNudge();
+  const t = (performance.now() - S.t0) / 1000, prev = rec.best[S.day], best = prev == null || t < prev;
+  if (best) rec.best[S.day] = t;
+  if (S.day === END_DAY) rec.ended = 1;
+  if (S.day >= LAST_DAY) rec.trueEnd = 1;
+  rec.day = Math.min(LAST_DAY, S.day + 1); rec.replied = S.replied;
+  // anger carries over (-2 each night); the AI takes over on Day 6
+  S.anger = manual(S.day + 1) ? nightCool(S.anger) : {};
+  rec.anger = S.anger; recSave();
+  $('#timer').textContent = t.toFixed(1);
+  $('#clearK').textContent = `Day ${S.day}`;
+  $('#clearT').innerHTML = `${t.toFixed(1)}<small>秒</small>でクリア`;
+  $('#clearBest').hidden = !best;
+  const cap = $('#clearCap');
+  cap.classList.add('show');
+  if (!env.rm) cap.animate([{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none', offset: 0.15 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }], { duration: TL.clearMs });
+  setTimeout(() => { cap.classList.remove('show'); runSteps(dayChange(S.day, env.rm)); }, TL.clearMs);
 }
-const isLastDay = (day: number): boolean => day === END_DAY;
-export function night(): void {
-  const nt = $('#night'); nt.classList.remove('alarm'); nt.classList.add('show');
-  $('#ntime').textContent = '23:58';
-  $('#nsub').innerHTML = `おつかれさまでした<br>Day ${S.day} ・ ${fmt(dayCount(S.day))} 件を消化`;
-  if (!env.rm) nt.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 700 });
-  setTimeout(() => { if (S.open) setOpen(false); }, env.rm ? 0 : 720); // swap the screen underneath while it's black
-  if (isLastDay(S.day)) { rec.allClear = 1; recSave(); setTimeout(showEnd, 1600); return; }
-  setTimeout(() => {
-    let m = 0;
-    const tick = () => { m++; $('#ntime').textContent = ['00:00', '02:00', '04:00', '06:00', '07:00'][Math.min(m, 4)]; if (m < 4) setTimeout(tick, env.rm ? 0 : 160); else alarm(); };
-    tick();
-  }, 1000);
+
+/* ---------- the day change: night -> unlocks -> morning -> alarm -> fill -> START (docs/balance.md 8) ---------- */
+let tl = 0;
+const wait = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms));
+const tapOn = (el: HTMLElement): Promise<void> => new Promise(r => el.addEventListener('pointerup', () => r(), { once: true }));
+function setNight(cls: string): void {
+  const n = $('#night');
+  n.classList.remove('wp-m', 'wp-e', 'wp-n', 'alarm', 'dark');
+  n.classList.add('show', cls);
 }
-export function alarm(): void {
-  const nt = $('#night'); nt.classList.add('alarm'); $('#ntime').textContent = '07:00'; $('#nsub').textContent = dateLabel(S.day + 1);
-  $('#alarmShareT').textContent = `Day ${S.day} の記録をシェア`;
-  recBump(S.day + 1); recSave();
-  nt.classList.add('show');
+export function hideTimeline(): void {
+  tl++;
+  ['#night', '#blackout', '#end'].forEach(s => $(s).classList.remove('show'));
+  $('#startCap').classList.remove('show'); $('#clearCap').classList.remove('show');
 }
-function ratioText(nd: number): string {
-  const r = dayCount(nd) / dayCount(nd - 1);
-  return `昨日の ${Number.isInteger(r) ? r : r.toFixed(1)} 倍です。`;
+/** Cancel whatever runs and play `steps` from the top. */
+export async function runSteps(steps: Step[]): Promise<void> {
+  const my = ++tl;
+  S.phase = 'timeline';
+  for (const st of steps) {
+    if (my !== tl) return;
+    await step(st, my);
+  }
 }
-// unlocks reached at the end of yesterday: shown this morning, after the greeting (and the 総務部 notice)
-let morningQ: Unlock[] = [];
-function flushMorning(): void { const q = morningQ; morningQ = []; q.forEach(showUnlock); }
-function stopAlarm(): void {
-  const nd = S.day + 1;
-  const a = $('#night').animate([{ opacity: 1 }, { opacity: 0 }], { duration: env.rm ? 60 : 450 });
-  startDay(nd, S.cleared, false); $('#night').classList.add('show');
-  a.onfinish = () => $('#night').classList.remove('show', 'alarm');
-  const N = dayCount(nd), bd = $('#badge'), t0 = performance.now();
-  const step = (t: number) => {
-    const k = Math.min(1, (t - t0) / 900), e = 1 - Math.pow(1 - k, 3);
-    bd.textContent = String(Math.round(N * e)); $('#left').textContent = String(Math.round(N * e));
-    if (k < 1 && !env.rm) requestAnimationFrame(step); else hud();
-  };
-  requestAnimationFrame(step);
-  if (!env.rm) { const s = SP_POP(); $('#bell').animate([{ transform: 'rotate(-18deg) scale(1.15)' }, { transform: 'none' }], { duration: s.d * 1.4, easing: s.e, delay: 500 }); }
-  morningQ = morningUnlocks(nd, S.cleared);
-  const notice = nd === FEATURE_DAY.bulkBan;
-  setTimeout(() => {
-    banner({ tag: 'おはようございます', t: `通知が ${fmt(N)} 件届いています`, b: ratioText(nd) + (nd === 2 ? '' : '今日も 1 件ずつ。') });
-    if (!notice) flushMorning();
-  }, 700);
-  if (notice) setTimeout(() => showNotice(), env.rm ? 200 : 1600);
+async function step(st: Step, my: number): Promise<void> {
+  const night = $('#night'), black = $('#blackout');
+  switch (st.k) {
+    case 'night': {
+      setNight('dark');
+      $('#nsub').innerHTML = `おつかれさまでした<br>Day ${st.day} ・ ${fmt(dayTotal(st.day))} 件を消化`;
+      setClock(st.clock!, st.ms);
+      if (!env.rm) night.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300 });
+      await wait(st.ms);
+      return;
+    }
+    case 'blackout': {
+      setClock(st.clock!);
+      $('#unl').classList.remove('show');
+      black.classList.add('show');
+      await black.animate([{ opacity: 0 }, { opacity: 1 }], { duration: st.ms, easing: 'ease-in', fill: 'forwards' }).finished.catch(() => undefined);
+      return;
+    }
+    case 'unlock': {
+      if (!black.classList.contains('show')) black.classList.add('show');
+      const u = st.u!, card = $('#unl');
+      $('#unlK').textContent = u.head; $('#unlT').textContent = u.title; $('#unlB').textContent = u.body; $('#unlB').hidden = !u.body;
+      card.classList.add('show'); card.classList.remove('tappable');
+      if (!env.rm) card.animate([{ opacity: 0, transform: 'translateY(16px) scale(.96)' }, { opacity: 1, transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2,.9,.3,1)' });
+      await wait(st.ms);
+      if (my !== tl) return;
+      card.classList.add('tappable');
+      await tapOn(black);
+      return;
+    }
+    case 'ending': case 'trueend': {
+      showEnd(st.k === 'ending' ? 'end' : 'trueend');
+      return;
+    }
+    case 'morning': {
+      // under the black: the new day is set up and the stack is empty
+      if (S.day !== st.day) startDay(st.day, st.day === S.day + 1 ? S.cleared : cumulativeBefore(st.day));
+      $('#unl').classList.remove('show');
+      setNight('wp-' + wallpaper(st.day));
+      $('#nsub').textContent = dateLabel(st.day);
+      setClock(st.clock!);
+      if (black.classList.contains('show')) {
+        await black.animate([{ opacity: 1 }, { opacity: 0 }], { duration: st.ms, fill: 'forwards' }).finished.catch(() => undefined);
+        black.classList.remove('show'); black.getAnimations().forEach(a => a.cancel());
+      } else {
+        if (!env.rm) night.animate([{ opacity: 0 }, { opacity: 1 }], { duration: st.ms });
+        await wait(st.ms);
+      }
+      return;
+    }
+    case 'blink': { setClock(st.clock!, st.ms); await wait(st.ms); return; }
+    case 'seven': { setClock(st.clock!); await wait(st.ms); return; }
+    case 'alarm': {
+      if (!night.classList.contains('show')) { setNight('wp-' + wallpaper(st.day)); setClock(st.clock!); $('#nsub').textContent = dateLabel(st.day); }
+      night.classList.add('alarm');
+      $('#alarmShareT').textContent = `Day ${st.day - 1} の記録をシェア`;
+      $('#alarmShare').hidden = st.day <= 1;
+      await new Promise<void>(r => { $('#stopAlarm').onclick = () => r(); });
+      return;
+    }
+    case 'fill': {
+      const a = night.animate([{ opacity: 1 }, { opacity: 0 }], { duration: env.rm ? 60 : 300 });
+      a.onfinish = () => night.classList.remove('show', 'alarm');
+      hud();
+      dropIn(st.ms);
+      const N = counterTarget(), t0 = performance.now();
+      await new Promise<void>(r => {
+        const tick = (t: number) => {
+          if (my !== tl) { r(); return; }
+          const k = Math.min(1, (t - t0) / st.ms), e = 1 - Math.pow(1 - k, 3);
+          setCounter(N * e);
+          if (k < 1) requestAnimationFrame(tick); else r();
+        };
+        requestAnimationFrame(tick);
+      });
+      return;
+    }
+    case 'start': {
+      const c = $('#startCap');
+      c.classList.add('show');
+      await c.animate([{ opacity: 0, transform: 'scale(.6)' }, { opacity: 1, transform: 'scale(1)', offset: 0.3 }, { opacity: 0, transform: 'scale(1.6)' }], { duration: st.ms, easing: 'cubic-bezier(.2,.8,.3,1)' }).finished.catch(() => undefined);
+      c.classList.remove('show');
+      if (my !== tl) return;
+      begin();
+      return;
+    }
+  }
 }
-export function showNotice(): void {
-  $('#noticeP').textContent = `本日より、通知は 1 件ずつ目を通してから消してください。なお本日の通知は ${fmt(dayCount(FEATURE_DAY.bulkBan))} 件です。`;
-  $('#notice').classList.add('show');
-}
-export function showEnd(): void {
-  $('#night').classList.remove('show', 'alarm');
-  $('#endP').innerHTML = `${END_DAY} 日間で ${fmt(S.cleared)} 件を消化、<br>そのうち ${fmt(S.replied)} 件に返信しました。<br>あなたがいなくても、受信トレイはゼロになります。`;
-  $('#endP2').textContent = `でも通知は明日も来ます。明日は ${fmt(dayCount(END_DAY + 1))} 件です。`;
-  $('#extra').textContent = `延長戦へ（Day ${END_DAY + 1}）`;
+
+/* ---------- the ending (Day 14) and the true end (Day 60) ---------- */
+export function showEnd(kind: 'end' | 'trueend'): void {
+  S.phase = 'end';
   const end = $('#end');
+  end.classList.toggle('true', kind === 'trueend');
+  if (kind === 'end') {
+    $('#endH').textContent = '通知ゼロを達成しました';
+    $('#endP').innerHTML = `${END_DAY} 日間で ${fmt(S.cleared)} 件を消化、<br>そのうち ${fmt(S.replied)} 件に返信しました。<br>あなたがいなくても、受信トレイはゼロになります。`;
+    $('#endP2').textContent = `でも通知は明日も来ます。明日は ${fmt(dayTotal(END_DAY + 1))} 件です。`;
+    $('#extra').textContent = `延長戦へ（Day ${END_DAY + 1}）`;
+  } else {
+    $('#endH').textContent = `通知 ${fmt(S.cleared)} 件を消化しました`;
+    $('#endP').innerHTML = `${LAST_DAY} 日間、おつかれさまでした。<br>受信トレイはゼロです。`;
+    $('#endP2').textContent = '';
+  }
+  $('#extra').hidden = kind !== 'end'; $('#again').hidden = kind !== 'trueend';
   end.classList.remove('s2'); end.classList.add('show');
   setTimeout(() => end.classList.add('s2'), env.rm ? 0 : 1800);
 }
-/** From the ending: the alarm rings for Day 11, and the days go on. */
+/** From the ending: Day 15's unlock on the black screen, then on. */
 function goExtra(): void {
   $('#end').classList.remove('show', 's2');
-  $('#night').classList.add('show');
-  alarm();
+  runSteps([...unlockSteps(END_DAY + 1), ...morningSteps(END_DAY + 1, env.rm)]);
+}
+/** From the true end: back to Day 1 (best times stay). */
+function again(): void {
+  $('#end').classList.remove('show', 's2');
+  rec.day = 1; rec.anger = {}; rec.replied = 0; recSave();
+  S.anger = {}; S.replied = 0;
+  startDay(1, 0, { noTut: true });
+  $('#blackout').classList.add('show');
+  runSteps(morningSteps(1, env.rm));
 }
 
 export function initGame(): void {
   hooks.onCard = pointer;
   cards.addEventListener('click', e => {
     const card = (e.target as Element).closest<HTMLElement>('.card');
-    if (!card || card.classList.contains('out') || frozen()) return;
-    if (S.select) { const id = card.dataset.id!; if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id); card.classList.toggle('sel'); hud(); return; }
+    if (!card || card.classList.contains('out')) return;
     // pointer taps are handled on pointerup; only keyboard activation (detail 0) comes through here
     const b = (e.target as Element).closest<HTMLElement>('button[data-a]');
     if (!b || e.detail !== 0) return;
     complete(card.dataset.id!, b.dataset.a === 'reply' ? 'reply' : 'x');
   });
-  $('#bell').onclick = () => setOpen(!S.open);
-  $('#preview').onclick = () => setOpen(true);
-  $('#selBtn').onclick = () => { if (!frozen()) setSelect(!S.select); };
-  $('#bCancel').onclick = () => { if (!frozen()) setSelect(false); };
-  $('#bAll').onclick = () => {
-    if (frozen()) return;
-    const vis = S.queue.slice(0, pageSize(S.cleared)), all = vis.every(n => S.sel.has(n.id));
-    vis.forEach(n => (all ? S.sel.delete(n.id) : S.sel.add(n.id)));
-    sync();
-  };
-  $('#bGo').onclick = bulkGo;
-  $('#autoB').onclick = autoFire;
+  S.autoOn = rec.auto;
+  $('#autoToggle').onclick = () => setAuto(!S.autoOn);
+  $('#bulkBig').onclick = bulkFire;
   $('#tplB').onclick = templateFire;
   $('#retry').onclick = retry;
-  $('#stopAlarm').onclick = stopAlarm;
-  $('#noticeOk').onclick = () => { $('#notice').classList.remove('show'); flushMorning(); };
-  $('#again').onclick = () => { S.replied = 0; startDay(1, 0, false); };
   $('#extra').onclick = goExtra;
+  $('#again').onclick = again;
+  requestAnimationFrame(frame);
 }

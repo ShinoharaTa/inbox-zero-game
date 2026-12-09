@@ -7,7 +7,8 @@ export const $ = <T extends HTMLElement = HTMLElement>(s: string): T => {
 };
 export const esc = (s: unknown): string =>
   String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] as string);
-export const fmt = (n: number): string => Number(n).toLocaleString('ja-JP');
+/** Numbers on screen: see balance.ts fmt (K / M / B / T). */
+export { fmt } from './balance';
 /** outer .card = the stable hit box (never animated by FLIP); inner .cv = what you see moving */
 export const inner = (el: Element): HTMLElement => el.firstElementChild as HTMLElement;
 

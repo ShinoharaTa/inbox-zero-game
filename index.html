@@ -5,74 +5,63 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1d1f4f">
 <title>通知を消化する</title>
-<meta name="description" content="届き続ける通知を、スワイプか ✗ で消していくジョークゲーム。返信が要る通知を消すと既読スルーで失敗。一括選択・自動既読を解禁して、通知ゼロを目指す。">
+<meta name="description" content="届き続ける通知を、スワイプか ✗ で消していくジョークゲーム。返信が要る通知を返さずに消すと、相手の怒りが溜まる。一括既読と自動既読で、60 日ぶんの通知を消化する。">
 <meta property="og:type" content="website">
 <meta property="og:title" content="通知を消化する">
-<meta property="og:description" content="届き続ける通知を、スワイプか ✗ で消していくジョークゲーム。返信が要る通知を消すと既読スルーで失敗。">
+<meta property="og:description" content="届き続ける通知を、スワイプか ✗ で消していくジョークゲーム。返信が要る通知を返さずに消すと、相手の怒りが溜まる。">
 </head>
 <body>
 <div id="phone">
+ <div id="stage">
   <div class="wp wp-n" id="wpN"></div>
   <div class="wp wp-e" id="wpE"></div>
   <div class="wp wp-m" id="wpM"></div>
 
   <div class="sb"><span>HUSH 5G</span><span class="bat">82% <i></i></span></div>
   <header class="hd">
-    <div class="mini" id="mini">08:30</div>
-    <div class="counter"><div class="pill" id="pill" aria-live="polite">残り <b id="left">20</b><span class="tot" id="totWrap">/ <span id="total">20</span></span></div><div class="streak" id="streak"></div></div>
-    <button class="bell" id="bell" aria-label="通知を開く">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9.5a6 6 0 0 1 12 0c0 4.5 1.6 6.2 2.4 7H3.6c.8-.8 2.4-2.5 2.4-7Z"/><path d="M10 20a2.2 2.2 0 0 0 4 0"/></svg>
-      <span class="badge" id="badge">20</span>
-    </button>
+    <div class="tmr"><span id="timer">0.0</span>s<small id="tmrSub">Day 1</small></div>
+    <div class="counter"><div class="pill" id="pill" aria-live="polite">残り <b id="left">20</b> 件</div><div class="combo" id="combo"></div></div>
+    <div class="hd-r" id="hdR"></div>
   </header>
-
-  <section class="lock" id="lock">
-    <div class="date" id="date">12月9日 火曜日</div>
-    <div class="clock" id="clock">08:30</div>
-    <div class="dayline" id="dayline">Day 1 ・ 通知 20 件</div>
-    <button class="preview" id="preview" aria-label="通知の束を開く">
-      <div class="pc"><div style="display:flex;gap:12px"><div class="ic" id="pvIc" style="--h:210">ト</div><div class="bd"><div class="meta"><span class="app" id="pvApp">トーク</span><span class="tm">今</span></div><div class="ttl" id="pvTtl">-</div></div></div>
-        <div class="more"><span id="pvMore">ほか 19 件</span><span>タップで開く</span></div></div>
-      <div class="edges" id="pvEdges"></div>
-    </button>
-    <div class="lock-empty" id="lockEmpty" hidden>通知はありません</div>
-    <div class="best" id="bestLine" hidden></div>
-    <div class="hint" id="hint">右上のベル、または束をタップ</div>
-  </section>
 
   <section class="center" id="center">
     <div class="tool">
-      <div class="row">
-        <div class="lab" id="tLab">Day 1 <span>・ 一度に 5 枚</span></div>
-        <button class="chip" id="selBtn" hidden>選択</button>
-        <span class="ban" id="banChip" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M5.7 5.7l12.6 12.6"/></svg>一括選択は禁止中</span>
-      </div>
-      <div class="thick"><div class="bar"><i id="thickBar"></i></div><span class="nx" id="nextLab">累計 0 件</span></div>
+      <div class="lab" id="tLab">12月9日 火曜日</div>
+      <span class="debt" id="debt" hidden>未返信 <b id="debtN">0</b>/<span id="debtCap">10</span></span>
     </div>
     <div class="list" id="list">
       <div id="cards"></div>
-      <div class="pile" id="pile"></div>
       <div class="empty" id="empty"><div class="ok"></div><h2>通知はありません</h2><p id="emptySub">今日の通知をすべて消化しました</p></div>
     </div>
-    <div class="bulk" id="bulk">
-      <button class="all" id="bAll">全選択</button>
-      <button class="go" id="bGo" disabled>まとめて消す</button>
-      <button class="all" id="bCancel">終了</button>
+    <div class="ctl">
+      <span class="pile" id="pile"></span>
+      <button class="tg" id="autoToggle" role="switch" aria-checked="true" hidden><span class="tg-l">自動既読<small id="autoS">3 件/秒</small></span><span class="sw"><i></i></span></button>
     </div>
-    <div class="hanko" id="hanko" aria-hidden="true"><b>承認</b><i id="hankoDate">25.12.12</i><b>部長</b></div>
-    <div class="dock" id="dock"><button class="tpl-b" id="tplB" aria-label="定型返信"><span class="gl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.5 7 0 0 1-10.6 6.4L4.5 19.5l1.4-3.9A7 7 0 0 1 4.5 11.5a7.75 7 0 0 1 15.5 0Z"/></svg></span><span class="lab"><b>定型返信</b><small>上から「承知しました」</small></span><span class="n" id="tplN">×10</span></button><button class="auto-b" id="autoB" aria-label="自動既読"><span class="fill" id="autoFill"></span><span class="gl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.3l2.6 2.6 5-5.4"/></svg></span><span class="lab"><b id="autoS">自動既読</b><small id="autoLv">Lv.1 ・ 消してよい通知だけ</small></span><span class="n" id="autoN">×5</span></button></div>
+    <div class="dock" id="dock">
+      <button class="tpl-b" id="tplB" aria-label="定型返信" hidden><span class="gl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a7.5 7 0 0 1-10.6 6.4L4.5 19.5l1.4-3.9A7 7 0 0 1 4.5 11.5a7.75 7 0 0 1 15.5 0Z"/></svg></span><span class="lab"><b>定型返信</b><small>返信が要る通知に「承知しました」</small></span><span class="n" id="tplN">×3</span></button>
+      <button class="main-b" id="bulkBig" aria-label="一括既読" hidden><span class="fill"></span><span class="gl"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M13.2 2.5 5 13.6h5.6L9.4 21.5l9.6-12h-5.9l.1-7Z"/></svg></span><span class="lab"><b id="blkT">一括既読</b><small id="blkS"></small></span><span class="n" id="blkN"></span></button>
+    </div>
   </section>
+ </div>
+
+  <div class="fx" id="floats"><div class="flash" id="flash"></div></div>
 
   <div class="banner" id="banner" role="status"><div class="ic un" id="bnIc">!</div><div class="bd"><div class="meta"><span class="tag" id="bnTag">新機能が解禁</span><span class="tm">今</span></div><div class="ttl" id="bnTtl"></div><div class="txt" id="bnTxt"></div></div></div>
 
-  <div id="coach" aria-live="polite"><div class="spot" id="cSpot"></div><div class="tip" id="cTip"><div class="st" id="cSt">1 / 3</div><button class="skip" id="cSkip">スキップ</button><p id="cTx"></p></div></div>
+  <div id="coach" aria-live="polite"><div class="spot" id="cSpot"></div><div class="tip" id="cTip"><div class="st" id="cSt">1 / 2</div><button class="skip" id="cSkip">スキップ</button><p id="cTx"></p></div></div>
   <div id="bigcap"><h2>ここからが本番</h2><p id="bigSub">残り 16 件、まとめて届きます</p></div>
+  <div class="cap" id="clearCap"><p id="clearK">Day 1</p><h2 id="clearT">0.0<small>秒</small>でクリア</h2><span class="best-mark" id="clearBest">ベスト</span></div>
+  <div class="cap" id="startCap"><h2>START</h2></div>
 
   <div class="ov" id="night">
-    <div class="ntime" id="ntime">23:58</div>
-    <div class="nsub" id="nsub">おつかれさまでした</div>
+    <div class="ntime" id="ntime"><span id="nH">23</span><span class="colon">:</span><span id="nM">59</span></div>
+    <div class="nsub" id="nsub"></div>
     <button class="share-chip" id="alarmShare"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg><span id="alarmShareT">Day 1 の記録をシェア</span></button>
-    <div class="alarmcard"><div class="t">アラーム ・ 今</div><div class="h">起きる時間です</div><button id="stopAlarm">止める</button></div>
+    <div class="alarmcard"><div class="t">アラーム ・ 今</div><div class="h">起きる時間です</div><button id="stopAlarm">アラームを止める</button></div>
+  </div>
+
+  <div class="ov" id="blackout">
+    <div class="unl" id="unl"><div class="k" id="unlK">Day 2 から</div><h2 id="unlT"></h2><p id="unlB"></p><div class="tap" id="unlTap">タップで次へ</div></div>
   </div>
 
   <div class="ov" id="fail" role="alertdialog" aria-labelledby="fH">
@@ -83,31 +72,20 @@
     <div class="bubble" id="fBubble"></div>
     <div class="read">今 ・ 未返信</div>
     <div class="stats"><div><b id="fDay">1</b>Day</div><div><b id="fCount">0</b>この日の消化</div><div><b id="fCum">0</b>累計</div></div>
-    <span class="newbest" id="fBest">自己ベスト更新</span>
     <button class="retry" id="retry">この日をやり直す</button>
     <button class="ghost" id="fShare"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>記録をシェア</button>
   </div>
 
-  <div class="ov" id="notice" role="dialog">
-    <div class="sheet">
-      <div class="from"><div class="ic">総</div>総務部 ・ 今</div>
-      <h3>昨日まとめて既読にした件で怒られたので、一括選択は禁止されました</h3>
-      <p id="noticeP">本日より、通知は 1 件ずつ目を通してから消してください。なお本日の通知は 500 件です。</p>
-      <p class="ps" id="noticePs">※「自動既読」は一括ではなく自動なので、規程上セーフです。</p>
-      <button id="noticeOk">はい……</button>
-    </div>
-  </div>
-
   <div class="ov" id="end">
     <div class="z">0</div>
-    <h2>通知ゼロを達成しました</h2>
+    <h2 id="endH">通知ゼロを達成しました</h2>
     <p id="endP"></p>
     <p class="end2" id="endP2"></p>
     <div class="endBtns" id="endBtns">
-      <button class="again" id="extra">延長戦へ（Day 11）</button>
-      <button class="again sub" id="again">Day 1 からもう一度</button>
+      <button class="again" id="extra">延長戦へ（Day 15）</button>
+      <button class="again" id="again" hidden>最初から</button>
     </div>
-    <button class="ghost" id="eShare" style="padding:0 18px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>記録をシェア</button>
+    <button class="ghost" id="eShare" style="padding:0 18px"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>シェア</button>
   </div>
 
   <div class="ov" id="share" role="dialog" aria-labelledby="shH">
@@ -115,7 +93,7 @@
       <div class="grab"></div>
       <h3 id="shH">記録をシェア</h3>
       <div class="rcard"><div class="ic">H</div><div class="bd"><div class="meta"><span class="app">HUSH ・ 記録</span><span class="tm">今</span></div><div class="ttl" id="rcT">既読スルーで終了</div><div class="txt" id="rcB"></div>
-        <div class="rstats"><div><b id="rcD">1</b>最高到達</div><div><b id="rcC">0</b>最大の累計消化</div></div><div class="rnow" id="rcNow"></div></div></div>
+        <div class="rstats"><div><b id="rcD">1</b>Day</div><div><b id="rcC">0</b>累計消化</div></div><div class="rnow" id="rcNow"></div></div></div>
       <div class="dest">
         <a id="shX" target="_blank" rel="noopener"><i class="gx">X</i>X</a>
         <a id="shBs" target="_blank" rel="noopener"><i class="gb">B</i>Bluesky</a>
@@ -126,8 +104,6 @@
       <button class="close" id="shClose">閉じる</button>
     </div>
   </div>
-
-
 </div>
 <script type="module" src="/src/main.ts"></script>
 </body>
