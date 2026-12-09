@@ -61,8 +61,31 @@ export const REPLY: readonly ReplyRow[] = [
 export const LONG_T: readonly string[] = ['株式会社グローバルソリューションズ・ホールディングス 営業本部 第二営業部 部長代理 山本','Supercalifragilisticexpialidocious_notification_center_test@example.com'];
 export const LONG_B = '来週月曜日に予定されている四半期レビュー会議の件で、事前に共有いただいた資料の第三章から第五章にかけての数値の整合性について、いくつか確認させていただきたい点がございます。';
 
-/** What the template reply (and auto-reply) sends. */
+/** What the template reply sends. */
 export const TEMPLATE_TEXT = '承知しました';
-/** The other side's puzzled answer to an awkward template reply. 母 has her own line. */
-export const AWKWARD: readonly string[] = ['……？', 'なにを？', '？？？', 'はい？', 'え、何の件ですか？'];
-export const AWKWARD_MOM = 'なにが？';
+/** The awkward answer to a template reply (docs/balance.md 6.2). */
+export const TEMPLATE_AWK: Record<string, string> = { '母': 'なにが？', '友人 けんた': 'なんで敬語？' };
+/** 「おーい！」 and the other follow-ups, 1st -> 2nd -> 3rd and after (docs/balance.md 6.4). 母's 6-second nudges use the same lines. */
+export const FOLLOW: Record<string, readonly [string, string, string]> = {
+  '母': ['おーい！', 'おーい！！', '生きてる？'],
+  '部長': ['……既読になってますけど、資料どうなりました？', '至急', '明日、少し時間もらえる？'],
+  '課長': ['まだかな', 'まだかな？', 'おーい'],
+  '取引先 山本': ['先ほどの件、ご確認いただけましたでしょうか？（再送）', '先ほどの件、ご確認いただけましたでしょうか？（再々送）', '念のため、上長の方にも共有しております'],
+  '経理 鈴木': ['領収書の件、本日締めです', '本日 17 時締めです', '締め切りました'],
+  '大家さん': ['点検の件、お返事いただけますか？', 'お返事がない場合、合鍵で伺います', '明日伺います'],
+  '友人 けんた': ['既読無視？', 'おーい', 'もう決めちゃうよ'],
+  '後輩 いとう': ['見てもらえましたか……？', 'すみません、念のため……', '大丈夫そうなので出します！'],
+};
+/** The fail screen: [headline, what they said]. */
+export const FAIL_COPY: Record<string, readonly [string, string]> = {
+  '母': ['母から着信が 12 件ありました', '既読ついてるの、見えてるよ'],
+  '部長': ['既読スルーが発覚しました', '明日の面談の議題が 1 つ増えました'],
+  '課長': ['課長がずっと待っていました', 'もう部長に直接聞きました'],
+  '取引先 山本': ['取引先が担当変更を検討しています', '今後は別のご担当者様とやり取りいたします'],
+  '経理 鈴木': ['経費が自腹になりました', '締め切りましたので、今回は対象外とします'],
+  '大家さん': ['点検が勝手に終わっていました', 'お返事なかったので合鍵で入りました'],
+  '友人 けんた': ['土曜はあなた抜きで集合しました', '既読無視？ もう決めちゃった'],
+  '後輩 いとう': ['誤った数字がそのまま提出されました', '返事なかったので、そのまま出しました！'],
+};
+/** Day 6-: the mark on a card the AI already answered. */
+export const AI_MARK = 'AI 返信済み';
