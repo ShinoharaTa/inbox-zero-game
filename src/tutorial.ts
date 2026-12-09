@@ -1,10 +1,10 @@
-/* Day 1 tutorial: coach marks over the lock screen and the first cards, and its skip button. */
-import { $, SP_BACK, SP_POP, env, inner } from './dom';
+/* Day 1 tutorial: coach marks over the first cards, and its skip button. */
+import { $, SP_BACK, env, inner } from './dom';
 import { skipTutorialQueue } from './logic';
 import { S, rec, recSave } from './state';
-import { B, banner, cards, dropTutorialBanners, els, hud, measure, phone, resetCounterPop, sync, type FlyOpts } from './view';
+import { banner, cards, dropTutorialBanners, els, measure, phone, sync, type FlyOpts } from './view';
 
-// S.tut: 0 = off, 1 = lock screen, 2 = first card, 3 = three arrive (one needs a reply), 4 = finale
+// S.tut: 0 = off, 2 = first card, 3 = three arrive (one needs a reply), 4 = finale
 let nudgeT = 0;
 export function stopNudge(): void { clearTimeout(nudgeT); nudgeT = 0; }
 function nudge(): void {
@@ -16,7 +16,8 @@ function nudge(): void {
     if (S.tut === 2) nudge();
   }, nudgeT ? 3200 : 900);
 }
-export function tutOnOpen(): void { if (S.tut === 1 && S.open) { S.tut = 2; nudge(); } }
+/** START: the coach points at the first card. */
+export function tutBegin(): void { if (S.tut === 2) nudge(); }
 export function tutAfterClear(): void {
   if (S.tut === 2 && !S.queue.length) { S.tut = 3; stopNudge(); setTimeout(tutArrive3, env.rm ? 0 : 450); }
   else if (S.tut === 3) { S.tutLeft3--; if (S.tutLeft3 <= 0) { S.tut = 4; tutFinale(); } }
@@ -29,7 +30,7 @@ function tutArrive3(): void {
       if (S.tut !== 3 || !S.hold.includes(n)) return;
       S.hold = S.hold.filter(h => h !== n);
       S.queue.unshift(n);
-      if (S.open) sync(measure()); else hud();
+      sync(measure());
       if (i === three.length - 1) setTimeout(() => { S.tutReady = true; }, env.rm ? 0 : 500);
     },
   }));
@@ -42,9 +43,8 @@ function tutFinale(): void {
     cap.classList.add('show');
     if (!env.rm) cap.animate([{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'none', offset: 0.2 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }], { duration: 1900, easing: 'ease-out' });
     setTimeout(() => {
-      S.tut = 0; S.hold = []; S.queue = S.tutRest.concat(S.queue); resetCounterPop();
-      if (S.open) sync(measure(), true); else hud();
-      if (!env.rm) $('#bell').animate([{ transform: 'rotate(-18deg) scale(1.15)' }, { transform: 'none' }], { duration: 500, easing: SP_POP().e });
+      S.tut = 0; S.hold = []; S.queue = S.tutRest.concat(S.queue);
+      sync(measure(), true);
     }, env.rm ? 0 : 900);
     setTimeout(() => cap.classList.remove('show'), env.rm ? 600 : 1900);
   }, env.rm ? 0 : 350);
@@ -55,9 +55,8 @@ export function skipTutorial(): void {
   rec.tut = 1; recSave();
   stopNudge(); dropTutorialBanners();
   S.queue = skipTutorialQueue(S.queue, S.hold);
-  S.hold = []; S.tut = 0; S.tutReady = false; S.warnUntil = 0; resetCounterPop();
-  if (S.open) sync(measure(), true); else hud();
-  if (!env.rm) $('#bell').animate([{ transform: 'rotate(-18deg) scale(1.15)' }, { transform: 'none' }], { duration: 500, easing: SP_POP().e });
+  S.hold = []; S.tut = 0; S.tutReady = false; S.warnUntil = 0;
+  sync(measure(), true);
 }
 export function softFail(el: HTMLElement, how: string, o: FlyOpts): void {
   // gentle: the card comes back, the coach explains once more
@@ -72,22 +71,19 @@ let tipText = '';
 function coachTick(): void {
   requestAnimationFrame(coachTick);
   const c = $('#coach');
-  let target: HTMLElement | null = null, text = '', st = '', warn = false, mode: 'lock' | 'x' | 'r' | null = null;
-  if (S.tut && !S.failed && S.tut < 4) {
-    if (!S.open) { target = $('#preview'); st = S.tut === 1 ? '1 / 3 ・ 通知を開く' : '続き'; text = S.tut === 1 ? '通知が届いています。<em>束</em>か、右上の<em>ベル</em>をタップして開こう' : '束をタップして戻ろう'; mode = 'lock'; }
-    else if (S.tut === 2) { const el = cards.querySelector('.card:not(.out)'); if (el) { target = inner(el); mode = 'x'; st = '2 / 3 ・ 通知を消す'; text = '左右に<em>スワイプ</em>するか、右上の <em>✗</em> で消せます'; } }
+  let target: HTMLElement | null = null, text = '', st = '', warn = false, mode: 'x' | 'r' | null = null;
+  if (S.tut && S.phase === 'play' && S.tut < 4) {
+    if (S.tut === 2) { const el = cards.querySelector('.card:not(.out)'); if (el) { target = inner(el); mode = 'x'; st = '1 / 2 ・ 通知を消す'; text = '左右に<em>スワイプ</em>するか、右上の <em>✗</em> で消せます'; } }
     else if (S.tut === 3 && S.tutReady) {
       const m = S.queue.find(n => n.kind === 'reply'), el = m && els.get(m.id);
       if (el) {
-        target = inner(el); mode = 'r'; st = '3 / 3 ・ 返信が要る通知'; warn = performance.now() < S.warnUntil;
-        text = warn ? 'おっと、それは既読スルー。母には<em>「返信」</em>を押してあげて' : '返信が要る通知は<em>「返信」</em>で。✗ やスワイプで消すと<em>既読スルー</em>になります';
-      } else { const e2 = cards.querySelector('.card:not(.out):not(.replied)'); if (e2) { target = inner(e2); mode = 'x'; st = '3 / 3'; text = '残りは<em>スワイプ</em>か <em>✗</em> で消そう'; } }
+        target = inner(el); mode = 'r'; st = '2 / 2 ・ 返信が要る通知'; warn = performance.now() < S.warnUntil;
+        text = warn ? 'おっと、それは既読スルー。母には<em>「返信」</em>を押してあげて' : '返信が要る通知は<em>「返信」</em>で。✗ やスワイプで消すと<em>既読スルー</em>になり、相手が怒ります';
+      } else { const e2 = cards.querySelector('.card:not(.out):not(.replied)'); if (e2) { target = inner(e2); mode = 'x'; st = '2 / 2'; text = '残りは<em>スワイプ</em>か <em>✗</em> で消そう'; } }
     }
   }
-  B.classList.toggle('tut-lock', mode === 'lock');
-  $('#preview').classList.toggle('pulse', mode === 'lock');
   cards.querySelectorAll('.coach-x,.coach-r').forEach(e => { if (!target || inner(e) !== target) e.classList.remove('coach-x', 'coach-r'); });
-  if (target && mode !== 'lock') { const card = target.parentElement!; card.classList.toggle('coach-x', mode === 'x'); card.classList.toggle('coach-r', mode === 'r'); }
+  if (target) { const card = target.parentElement!; card.classList.toggle('coach-x', mode === 'x'); card.classList.toggle('coach-r', mode === 'r'); }
   if (!target) { c.classList.remove('show'); return; }
   c.classList.add('show');
   const pr = phone.getBoundingClientRect(), r = target.getBoundingClientRect();

@@ -1,138 +1,196 @@
-/* All tunable numbers live here. Other files must not hard-code these values. The spec is docs/balance.md. */
+/* All tunable numbers live here. Other files must not hard-code these values. The spec is docs/balance.md (v2). */
 
-export type BulkMode = 'on' | 'banned' | 'approval'; // Day1-2 on / Day3 banned / Day4- approval
-export interface AutoLevel { lv: number; at: number; count: number; cooldownSec: number; templateCap: number }
-export interface Unlock { id: string; at: number; tag: string; title: string; body: string }
-
-/** Share of a day's notifications that need a reply. */
-export const REPLY_RATE = 0.1;
-/** From Day 3, this many of the replies are from 母 (inside REPLY_RATE). */
+/** The true end: Day 60 cleared. */
+export const LAST_DAY = 60;
+/** The ending shows after this day; then 延長戦 runs to LAST_DAY. */
+export const END_DAY = 14;
+/** Cards visible at once (top of the stack). */
+export const STACK = 6;
+/** Day 1-5: notifications per day. */
+export const EARLY_TOTALS = [20, 30, 40, 60, 80];
+/** Day 1-5: notifications that need a reply (Day 1 includes the tutorial's; Day 3-5 include 母 2). */
+export const REPLY_EARLY = [3, 3, 4, 6, 8];
+/** From Day 3, this many of the replies are from 母. */
 export const MOM_PER_DAY = 2;
-/** Template reply hit something that needs no reply (or 母): everything stops for this long. */
-export const AWKWARD_FREEZE_SEC = 2.0;
-/** The 部長's stamp before each bulk clear, from Day 4. */
-export const APPROVAL_SEC = 0.5;
-/** On failure, resume from the last multiple of this (counted within the day). */
-export const CHECKPOINT = 100;
-/** The ending screen shows after this day; then 延長戦 goes on forever. */
-export const END_DAY = 10;
-/** Cards visible at once, at most. */
-export const PAGE_MAX = 100;
-/** Summary (Day 6-): this many plain notifications per card. */
-export const SUMMARY_GROUP = 10;
-/** Chance that a non-reply notification is a message (has 返信 but needs no reply). The rest are plain. */
+export const MOM_FROM_DAY = 3;
+/** Day 1-5: template replies a day (0 = no button). */
+export const TEMPLATE_CAP = [0, 0, 3, 4, 5];
+/** Day 1-5: bulk cooldown in seconds (null = banned). */
+export const BULK_EARLY_COOLDOWN: (number | null)[] = [2, 2, null, 10, 10];
+/** Day 1: the bulk button shows from this total. */
+export const BULK_AT = 15;
+/** Day 1-5: share of non-reply notifications that are messages (have 返信 but need none). The rest are plain. */
 export const MSG_RATE = 0.34;
 /** The first N notifications of a day never need a reply. */
 export const REPLY_SAFE_HEAD = 2;
+/** The last day with manual replies, anger and failure. From the next day the AI replies. */
+export const MANUAL_LAST_DAY = 5;
 
-/** Cards visible at once, by total cleared: [at, size], lowest first. */
-export const PAGE_STEPS: [at: number, size: number][] = [[0, 5], [30, 10], [80, 20], [200, PAGE_MAX]];
-/** Feature days. Day d starts at cumulativeBefore(d), which is the unlock's `at`. */
-export const FEATURE_DAY = { templateReply: 3, bulkBan: 3, bulkApproval: 4, summary: 6, aiSort: 7, autoReply: 9 };
-/** Bulk select unlocks at this total (Day 1). */
-export const BULK_AT = 15;
-
-/** Time model (docs/balance.md 2.) and its tests. The game itself does not use these. */
-export const TIMING = {
-  xSec: 0.35, replySec: 1.0, replySecAi: 0.6, bulkSec: 1.5, deselectSec: 0.2,
-  autoPressSec: 0.3, templateSec: 0.6,
+/** Day 6-30: notifications per day (the prototype's TOTALS). */
+export const TOTALS: Record<number, number> = {
+  6: 120, 7: 130, 8: 210, 9: 330, 10: 510, 11: 800, 12: 1250, 13: 1950, 14: 3000, 15: 4300, 16: 6200, 17: 8900, 18: 13000,
+  19: 18000, 20: 26000, 21: 38000, 22: 55000, 23: 79000, 24: 110000, 25: 160000, 26: 230000, 27: 340000, 28: 480000,
+  29: 700000, 30: 957000,
 };
-/** A burst (auto-read, bulk, template reply) is fully counted within this. */
-/** burstSlackMs: the game plans its bursts this much earlier, for main-thread jitter (the 100 cards starting to fly). */
-export const FX = { burstMaxMs: 600, burstSlackMs: 100 };
+/** Day 6: auto-read items/s, bulk % of the day, bulk cooldown s. */
+export const BASE = { rate: 3, pct: 5.6, bcd: 10 };
+export type Change = Partial<typeof BASE>;
+/** Day 6-30: what changes on the day (the prototype's UNLOCKS, 3rd column). */
+export const UNLOCK_CHANGES: [day: number, change: Change][] = [
+  [6, {}], [7, { rate: 4 }], [8, { rate: 5 }], [9, { bcd: 4 }], [10, { rate: 7 }], [11, { rate: 8 }], [12, { rate: 10 }],
+  [13, { bcd: 2 }], [14, { rate: 17 }], [15, { rate: 25 }], [16, { rate: 35 }], [17, { pct: 5.9 }], [18, { rate: 70 }],
+  [19, { rate: 100 }], [20, { pct: 6.2 }], [21, { rate: 200 }], [22, { rate: 300 }], [23, { pct: 6.5 }], [24, { rate: 600 }],
+  [25, { rate: 900 }], [26, { pct: 6.7 }], [27, { rate: 1900 }], [28, { rate: 2700 }], [29, { pct: 6.9 }], [30, { rate: 5500 }],
+];
+/** Day 31-60: items x this a day; odd days the auto-read rate x this squared. */
+export const EXTRA_GROWTH = 1.438;
+/** Day 6-: one card in this many carries a reply that the AI answered. */
+export const AI_REPLY_EVERY = 10;
+/** Wallpaper: morning up to [0], evening up to [1], night after. */
+export const WALLPAPER_DAYS = [10, 20];
 
-/* ---------- counts ---------- */
-/** N(d): notifications that arrive on day d. */
-export function dayCount(d: number): number {
-  d = Math.max(1, Math.floor(d));
-  if (d === 1) return 20;
-  if (d === 2) return 100;
-  return 250 * (d - 2) * (d - 1);
+/* ---------- anger (Day 1-5) ---------- */
+export interface Anger {
+  /** fail at this */
+  cap: number;
+  /** read and ignored / ignored again */
+  ignore: number;
+  again: number;
+  /** anger change on a reply by hand / by template (negative = calms down) */
+  reply: number;
+  template: number;
+  /** the follow-up goes this many cards down the stack */
+  at: number;
+  /** a bulk ignore counts this instead (部長) */
+  bulk?: number;
 }
-/** C(d): total cleared when day d starts. */
+export const MOM = '母';
+export const ANGER: Record<string, Anger> = {
+  '母': { cap: 10, ignore: 1, again: 1, reply: -3, template: 2, at: 10 },
+  '部長': { cap: 6, ignore: 2, again: 2, reply: -2, template: -2, at: 10, bulk: 1 },
+  '課長': { cap: 5, ignore: 1, again: 2, reply: -2, template: -2, at: 5 },
+  '取引先 山本': { cap: 4, ignore: 2, again: 2, reply: -1, template: -1, at: 10 },
+  '経理 鈴木': { cap: 3, ignore: 1, again: 1, reply: 0, template: 0, at: 10 },
+  '大家さん': { cap: 5, ignore: 2, again: 1, reply: -2, template: -1, at: 10 },
+  '友人 けんた': { cap: 8, ignore: 1, again: 1, reply: -3, template: 1, at: 10 },
+  '後輩 いとう': { cap: 7, ignore: 1, again: 1, reply: -2, template: -2, at: 10 },
+};
+/** Unanswered replies a day, at most. At the cap: no more follow-ups, and anger counts double. */
+export const DEBT_CAP = 10;
+/** 母's card on screen this long without a reply: 「おーい！」 lands on top. */
+export const MOM_NUDGE_SEC = 6;
+export const MOM_NUDGE_MAX = 3;
+/** Every night, everyone's anger goes down by this. */
+export const NIGHT_COOL = 2;
+
+/* ---------- motion (docs/balance.md 4, 5) ---------- */
+/**
+ * swipeMinIv: the fastest auto swipe. ghostIv: at or above this the visible hand drags each card. autoLagMs: a late swipe
+ * beyond this restarts the beat from now.
+ * floatEveryIv: below this the +N floats are batched every floatBatchMs. bulkShowMs: the bulk show (cooldown starts after).
+ * bulkGapMs: the stack refills this long after a bulk. countTau*: the counter's spin. burstMaxMs: a burst is counted within this.
+ */
+export const FX = {
+  swipeMinIv: 100, ghostIv: 120, autoLagMs: 100, floatEveryIv: 80, floatBatchMs: 300, floatMax: 10, floatMaxRm: 2, autoFirstMs: 250,
+  bulkShowMs: 900, bulkGapMs: 520, bulkCardMs: 440, bulkCardGap: 45, bulkBigMs: 1100, bulkShowRmMs: 100, bulkBigRmMs: 600,
+  countTauMs: 110, countTauBulkMs: 260, countBulkMs: 1100, aiFloatMs: 600,
+  burstMaxMs: 600, burstSlackMs: 100,
+};
+/** The day change (docs/balance.md 8), ms. *Rm: with reduced motion. */
+export const TL = {
+  blink: 2000, blackout: 1500, unlockMinMs: 600, fadeIn: 400, hold700: 1000, fill: 2000, start: 800, clearMs: 1200,
+  blinkRm: 1000, blackoutRm: 300, fillRm: 300, startRm: 400,
+};
+
+/* ---------- numbers ---------- */
+const nf = new Intl.NumberFormat('ja-JP');
+const UNITS: [number, string][] = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+/** Up to 9,999 as is; then K / M / B / T with 3 significant digits (12.3K, 957K, 1.38M, 51.7B). 999.6K is 1.00M. */
+export function fmt(n: number): string {
+  n = Math.round(n);
+  const a = Math.abs(n), sign = n < 0 ? '-' : '';
+  if (a < 1e4) return nf.format(n);
+  for (let i = 0; i < UNITS.length; i++) {
+    const [u, sfx] = UNITS[i];
+    if (a < u) continue;
+    const v = Number((a / u).toPrecision(3));
+    if (v >= 1000 && i > 0) return sign + '1.00' + UNITS[i - 1][1];
+    return sign + v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2) + sfx;
+  }
+  return nf.format(n);
+}
+/** Round to 3 significant digits (integers; below 1 is 1). */
+export function sig3(v: number): number {
+  if (v < 1) return 1;
+  const e = Math.pow(10, Math.max(0, Math.floor(Math.log10(v)) - 2));
+  return Math.round(v / e) * e;
+}
+/** Auto-read at `rate` items/s: a swipe every `iv` ms taking about `per` items (lo-hi = +-15%). */
+export function swipeOf(rate: number): { iv: number; per: number; lo: number; hi: number } {
+  const iv = rate >= 1000 / FX.swipeMinIv ? FX.swipeMinIv : 1000 / rate, per = (rate * iv) / 1000;
+  return { iv, per, lo: Math.max(1, Math.round(per * 0.85)), hi: Math.max(1, Math.round(per * 1.15)) };
+}
+
+/* ---------- the days ---------- */
+export interface DayParams { total: number; rate: number; pct: number; bcd: number; blk: number }
+const DEF: DayParams[] = [];
+const TITLE: string[] = [];
+{
+  let cur = { ...BASE };
+  for (const [d, c] of UNLOCK_CHANGES) {
+    const prev = cur;
+    cur = { ...cur, ...c };
+    DEF[d] = { total: TOTALS[d], rate: cur.rate, pct: cur.pct, bcd: cur.bcd, blk: sig3((TOTALS[d] * cur.pct) / 100) };
+    TITLE[d] = c.rate != null ? `自動既読 ${fmt(prev.rate)} → ${fmt(cur.rate)} 件/秒`
+      : c.bcd != null ? `一括の休み ${prev.bcd} → ${cur.bcd} 秒`
+      : c.pct != null ? `一括の威力 ${prev.pct} → ${cur.pct}%` : '';
+  }
+  TITLE[6] = `自動既読（${BASE.rate} 件/秒）・AI 自動返信`;
+  for (let d = 31; d <= LAST_DAY; d++) {
+    const prev = DEF[d - 1], total = Math.round(TOTALS[30] * Math.pow(EXTRA_GROWTH, d - 30));
+    const rate = d % 2 ? sig3(prev.rate * EXTRA_GROWTH * EXTRA_GROWTH) : prev.rate, blk = sig3((total * cur.pct) / 100);
+    DEF[d] = { total, rate, pct: cur.pct, bcd: cur.bcd, blk };
+    TITLE[d] = d % 2 ? `自動既読 ${fmt(prev.rate)} → ${fmt(rate)} 件/秒` : `一括 1 回 ${fmt(prev.blk)} → ${fmt(blk)} 件`;
+  }
+  TITLE[1] = `チュートリアル。累計 ${BULK_AT} 件で一括既読`;
+  TITLE[2] = '（新機能なし）';
+  TITLE[3] = `定型返信（${TEMPLATE_CAP[2]} 件）・一括禁止`;
+  TITLE[4] = `一括が戻る（休み ${BULK_EARLY_COOLDOWN[3]} 秒）・定型返信 ${TEMPLATE_CAP[3]} 件`;
+  TITLE[5] = `定型返信 ${TEMPLATE_CAP[4]} 件`;
+}
+const clampDay = (d: number): number => Math.max(1, Math.min(LAST_DAY, Math.floor(d) || 1));
+/** Notifications on day d. */
+export function dayTotal(d: number): number {
+  d = clampDay(d);
+  return d <= MANUAL_LAST_DAY ? EARLY_TOTALS[d - 1] : DEF[d].total;
+}
+const CUM: number[] = [0, 0];
+for (let d = 1; d <= LAST_DAY; d++) CUM[d + 1] = CUM[d] + dayTotal(d);
+/** Total cleared when day d starts (Day 1 to d-1). d = LAST_DAY + 1 gives the grand total. */
 export function cumulativeBefore(d: number): number {
-  d = Math.max(1, Math.floor(d));
-  if (d === 1) return 0;
-  if (d === 2) return 20;
-  return 120 + (250 * (d - 3) * (d - 2) * (d - 1)) / 3;
+  return CUM[Math.max(1, Math.min(LAST_DAY + 1, Math.floor(d) || 1))];
 }
-/** R(d): notifications that need a reply (Day 1 = 3, tutorial included). */
-export function replyCount(d: number): number {
-  return Math.floor(d) <= 1 ? 3 : Math.round(REPLY_RATE * dayCount(d));
+/** Day 1-5: replies that day. */
+export const replyCount = (d: number): number => (d <= MANUAL_LAST_DAY ? REPLY_EARLY[clampDay(d) - 1] : 0);
+/** Day 1-5: template replies that day. */
+export const templateCap = (d: number): number => (d <= MANUAL_LAST_DAY ? TEMPLATE_CAP[clampDay(d) - 1] : 0);
+/** The day's numbers. Day 1-5: no auto-read (rate 0), the bulk takes what's on screen (blk 0), bcd from BULK_EARLY_COOLDOWN (0 = banned). */
+export function dayParams(d: number): DayParams {
+  d = clampDay(d);
+  if (d <= MANUAL_LAST_DAY) return { total: dayTotal(d), rate: 0, pct: 0, bcd: BULK_EARLY_COOLDOWN[d - 1] ?? 0, blk: 0 };
+  return DEF[d];
 }
-/** 母 among the replies. Day 1-2: whatever the generator picks (null). */
-export function momCount(d: number): number | null {
-  return d >= FEATURE_DAY.templateReply ? MOM_PER_DAY : null;
-}
-
-/* ---------- auto-read ---------- */
-// [count, cooldown sec, template cap] per level; Lv1-2 by total cleared, Lv3- at the start of Day lv
-const AUTO_TABLE: [number, number, number][] = [
-  [5, 8, 0], [7, 7, 0],
-  [85, 3, 10], [200, 3, 30], [425, 3, 60], [725, 3, 100], [1000, 3, 150], [1300, 2.5, 200], [1600, 2.5, 250], [1900, 2, 300],
-];
-const AUTO_AT_EARLY = [40, 100];
-export const AUTO_LEVELS: AutoLevel[] = AUTO_TABLE.map(([count, cooldownSec, templateCap], i) => {
-  const lv = i + 1;
-  return { lv, at: lv <= 2 ? AUTO_AT_EARLY[i] : cumulativeBefore(lv), count, cooldownSec, templateCap };
-});
-/** 延長戦 (Day 11-): A = ceil100((N - R - bulks*p) / presses), c = ceil100((R - mom) / templatePresses). */
-export const EXTRA = { bulks: 4, presses: 8, cooldownSec: 2, templatePresses: 6, round: 100 };
-/** Notifications cleared by one bulk once summary + AI sort are on (246.3). */
-export const BULK_ITEMS_SORTED = PAGE_MAX / ((1 - MSG_RATE) / SUMMARY_GROUP + MSG_RATE);
-const ceilTo = (x: number, k: number): number => Math.ceil(x / k) * k;
-function extraLevel(d: number): AutoLevel {
-  const N = dayCount(d), R = replyCount(d);
-  return {
-    lv: d, at: cumulativeBefore(d), cooldownSec: EXTRA.cooldownSec,
-    count: ceilTo((N - R - EXTRA.bulks * BULK_ITEMS_SORTED) / EXTRA.presses, EXTRA.round),
-    templateCap: ceilTo((R - MOM_PER_DAY) / EXTRA.templatePresses, EXTRA.round),
-  };
-}
-/** The auto-read level for a total cleared on a day (null = locked). Lv never runs ahead of the day. */
-export function autoLevelFor(cum: number, day: number): AutoLevel | null {
-  if (day > END_DAY) return extraLevel(day);
-  const maxLv = Math.max(2, day);
-  let best: AutoLevel | null = null;
-  for (const l of AUTO_LEVELS) if (l.lv <= maxLv && cum >= l.at) best = l;
-  return best;
-}
-/** Level by number (DBG forcing). Lv above the table uses the 延長戦 formula. */
-export function autoLevelByLv(lv: number): AutoLevel | null {
-  if (lv <= 0) return null;
-  return AUTO_LEVELS[lv - 1] ?? extraLevel(lv);
-}
-
-export function bulkMode(day: number): BulkMode {
-  return day < FEATURE_DAY.bulkBan ? 'on' : day < FEATURE_DAY.bulkApproval ? 'banned' : 'approval';
-}
-
-/* ---------- unlocks (banners). Day 3- ones show on the morning of the day. ---------- */
-const n = (x: number): string => x.toLocaleString('ja-JP');
-const lvTitle = (l: AutoLevel): string => `Lv.${l.lv}: ${n(l.count)} 件 / ${l.cooldownSec} 秒`;
-const L = (lv: number): AutoLevel => AUTO_LEVELS[lv - 1];
-const UP = '自動既読がアップグレード', NEW = '新機能が解禁';
-export const UNLOCKS: Unlock[] = [
-  { id: 'bulk', at: BULK_AT, tag: NEW, title: '一括選択が使えます', body: '「選択」→「全選択」→「まとめて消す」。返信が要る通知が混ざっていないか、よく見て。' },
-  { id: 'page10', at: PAGE_STEPS[1][0], tag: '束が厚くなった', title: `一度に ${PAGE_STEPS[1][1]} 枚見えるようになりました`, body: `累計 ${PAGE_STEPS[1][0]} 件消化。束の上から ${PAGE_STEPS[1][1]} 枚を同時に扱えます。` },
-  { id: 'auto1', at: L(1).at, tag: NEW, title: `自動既読 Lv.1: ${L(1).count} 件 / ${L(1).cooldownSec} 秒`, body: '画面下のボタンで、束の上から消してよい通知だけを自動で選んで連射します。' },
-  { id: 'page20', at: PAGE_STEPS[2][0], tag: '束が厚くなった', title: `一度に ${PAGE_STEPS[2][1]} 枚見えるようになりました`, body: `累計 ${PAGE_STEPS[2][0]} 件消化。スクロールしながら消せます。` },
-  { id: 'auto2', at: L(2).at, tag: UP, title: `自動既読 Lv.2: ${L(2).count} 件 / ${L(2).cooldownSec} 秒`, body: `累計 ${L(2).at} 件消化。` },
-  { id: 'bulkBan', at: L(3).at, tag: 'グルチャ「同期会」', title: 'ゆうた: 一括禁止くらったってマジ？ｗ', body: 'みお: 定型返信と自動既読があるじゃん。がんばれ〜' },
-  { id: 'template', at: L(3).at, tag: NEW, title: '定型返信', body: `束の上から ${L(3).templateCap} 件に「承知しました」を送ります。返信の要らない通知に送ると気まずいです。母には効きません。` },
-  { id: 'auto3', at: L(3).at, tag: UP, title: lvTitle(L(3)), body: '同期会いわく「自動なら人の判断じゃないからセーフ」。' },
-  { id: 'page100', at: PAGE_STEPS[3][0], tag: '束が厚くなった', title: `一度に ${PAGE_STEPS[3][1]} 枚見えるようになりました`, body: `累計 ${PAGE_STEPS[3][0]} 件消化。もはや束ではなく壁です。` },
-  { id: 'bulkApproval', at: L(4).at, tag: '一括選択、条件付きで再解禁', title: '部長の承認があれば一括で消せます', body: 'まとめて消すたびに部長が判子を押します。返信が要る通知を消しても、部長の責任ではありません。' },
-  { id: 'auto4', at: L(4).at, tag: UP, title: lvTitle(L(4)), body: `部長の判子があるので、控えめにしておきました。定型返信は ${L(4).templateCap} 件まで送れます。` },
-  { id: 'auto5', at: L(5).at, tag: UP, title: lvTitle(L(5)), body: `定型返信は ${L(5).templateCap} 件まで送れます。` },
-  { id: 'summary', at: L(6).at, tag: NEW, title: '通知の要約', body: `似た通知を ${SUMMARY_GROUP} 件ずつ 1 枚にまとめます。件数は減っていません。` },
-  { id: 'aiSort', at: L(7).at, tag: NEW, title: 'AI 仕分け', body: '返信が要る通知を AI が上に集めます。母からの連絡を最優先にします。' },
-  { id: 'auto8', at: L(8).at, tag: UP, title: lvTitle(L(8)), body: 'クールダウンが短くなりました。' },
-  { id: 'autoReply', at: L(9).at, tag: NEW, title: '自動返信', body: 'AI が全員に「承知しました」と返します。母への返信だけは、AI が断りました。' },
-  { id: 'auto10', at: L(10).at, tag: UP, title: lvTitle(L(10)), body: '最終日です。たぶん。' },
-];
-/** 延長戦 Day d (d > END_DAY): one banner per day. */
-export function extraUnlock(d: number): Unlock {
-  const l = extraLevel(d);
-  return { id: 'extra' + d, at: l.at, tag: `延長戦 Day ${d}`, title: lvTitle(l), body: `定型返信は ${n(l.templateCap)} 件まで送れます。` };
-}
+/** The 解禁 column of the table in docs/balance.md 2. */
+export function unlockTitle(d: number): string { return TITLE[clampDay(d)]; }
+/** The small print under an unlock (docs/balance.md 8). */
+export const UNLOCK_NOTE: Record<number, string[]> = {
+  1: ['たまった通知を消す'],
+  3: [`ボタン 1 回で返信を ${TEMPLATE_CAP[2]} 件まで`, '同期会への誤爆につき'],
+  4: ['一括既読、条件付きで再解禁'],
+  6: ['ON にすると見えない指が束の上からスワイプし続ける', 'もう判断しなくていい。返信は AI が書いておく'],
+  9: ['必殺技が早く戻る'],
+  12: [`スワイプが ${FX.swipeMinIv}ms ごとになる`],
+  13: ['必殺技がすぐ戻る'],
+};
+/** Days whose unlock is two cards (split at the ・). */
+export const UNLOCK_SPLIT = [3, 6];

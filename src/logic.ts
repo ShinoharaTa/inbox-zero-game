@@ -1,9 +1,10 @@
 /* Pure game logic: no DOM, no timers, no storage. Everything here is unit-tested. */
 import {
-  BULK_AT, CHECKPOINT, END_DAY, FEATURE_DAY, FX, MSG_RATE, PAGE_STEPS, REPLY_RATE, REPLY_SAFE_HEAD, SUMMARY_GROUP,
-  UNLOCKS, bulkMode, cumulativeBefore, dayCount, extraUnlock, momCount, replyCount, type Unlock,
+  AI_REPLY_EVERY, ANGER, BULK_AT, BULK_EARLY_COOLDOWN, DEBT_CAP, END_DAY, FX, LAST_DAY, MANUAL_LAST_DAY, MOM, MOM_FROM_DAY,
+  MOM_NUDGE_MAX, MOM_NUDGE_SEC, MOM_PER_DAY, MSG_RATE, NIGHT_COOL, REPLY_SAFE_HEAD, TL, UNLOCK_NOTE, UNLOCK_SPLIT, WALLPAPER_DAYS,
+  dayParams, dayTotal, replyCount, swipeOf, templateCap, unlockTitle, type DayParams,
 } from './balance';
-import { AWKWARD, AWKWARD_MOM, LONG_B, LONG_T, MSG, PLAIN, REPLY, type PlainRow, type ReplyRow } from './content';
+import { FOLLOW, LONG_B, LONG_T, MSG, PLAIN, REPLY, type PlainRow, type ReplyRow } from './content';
 
 export type Kind = 'plain' | 'msg' | 'reply';
 export interface Notif {
@@ -19,13 +20,19 @@ export interface Notif {
   head?: string;
   follow?: string;
   rep?: string;
-  /** a reply from 母 (a template reply on her is awkward; auto-reply skips her) */
+  /** a reply from 母 */
   mom?: boolean;
-  /** summary card: the plain notifications it stands for (first = the one shown) */
-  group?: Notif[];
+  /** Day 6-: notifications this card stands for (one auto swipe). Missing = 1. */
+  count?: number;
+  /** Day 6-: a reply the AI already answered (decoration; needs nothing from you) */
+  ai?: boolean;
+  /** a follow-up after an ignored reply: 1, 2, 3, ... */
+  ask?: number;
+  /** 母's 「おーい！」 after 6 seconds on screen without a reply (no anger, no debt) */
+  nudge?: boolean;
 }
 
-const MOM_ROW = REPLY.find(r => r[3] === '母')!;
+const MOM_ROW = REPLY.find(r => r[3] === MOM)!;
 const REPLY_OTHERS = REPLY.filter(r => r !== MOM_ROW);
 
 type Base = Omit<Notif, 'id' | 'time'>;
@@ -56,14 +63,14 @@ export function timeLabel(i: number): string {
   return i === 0 ? '今' : m < 60 ? m + '分前' : Math.floor(m / 60) + '時間前';
 }
 
-/** A day's notifications, top first. Same day + same `long` = same list. From Day 3, 2 of the replies are 母. */
-export function gen(day: number, long = false): Notif[] {
-  const N = dayCount(day), r = rng(day * 7919 + (long ? 3 : 0)), out: Notif[] = [];
-  // Day 1 without the tutorial keeps the old share (the tutorial's 母 makes it R(1))
-  const want = day <= 1 ? Math.round(N * REPLY_RATE) : replyCount(day);
-  const nReply = Math.min(want, Math.max(0, N - REPLY_SAFE_HEAD)), pos = new Set<number>();
+/* ---------- Day 1-5: the whole day as notifications ---------- */
+/** Day 1-5, top first. Same day + same `long` = same list. From Day 3, 2 of the replies are 母. */
+export function gen(day: number, long = false, replies = replyCount(Math.min(day, MANUAL_LAST_DAY))): Notif[] {
+  day = Math.max(1, Math.min(MANUAL_LAST_DAY, Math.floor(day)));
+  const N = dayTotal(day), r = rng(day * 7919 + (long ? 3 : 0)), out: Notif[] = [];
+  const nReply = Math.min(replies, Math.max(0, N - REPLY_SAFE_HEAD)), pos = new Set<number>();
   while (pos.size < nReply) pos.add(REPLY_SAFE_HEAD + Math.floor(r() * (N - REPLY_SAFE_HEAD)));
-  const posList = [...pos], nMom = Math.min(momCount(day) ?? 0, nReply), moms = new Set<number>();
+  const posList = [...pos], nMom = Math.min(day >= MOM_FROM_DAY ? MOM_PER_DAY : 0, nReply), moms = new Set<number>();
   while (moms.size < nMom) moms.add(posList[Math.floor(r() * posList.length)]);
   const pool = nMom ? REPLY_OTHERS : REPLY;
   for (let i = 0; i < N; i++) {
@@ -73,14 +80,18 @@ export function gen(day: number, long = false): Notif[] {
     else if (r() < MSG_RATE) n = mk('msg', MSG[Math.floor(r() * MSG.length)]);
     else n = mk('plain', PLAIN[Math.floor(r() * PLAIN.length)]);
     if (!moms.has(i) && out.slice(-4).some(o => o.t === n.t && o.b === n.b)) { i--; continue; }
-    if (long && i % 3 === 0) { n.t = LONG_T[(i / 3) % 2]; n.b = LONG_B; n.app = n.app + '（業務用アカウント・共有受信トレイ）'; }
+    if (long && i % 3 === 0) longify(n, i);
     out.push({ ...n, id: 'd' + day + '-' + i, time: timeLabel(i) });
   }
   return out;
 }
+function longify(n: Base, i: number): void {
+  if (n.kind !== 'reply') n.t = LONG_T[(i / 3) % 2 | 0];
+  n.b = LONG_B; n.app = n.app + '（業務用アカウント・共有受信トレイ）';
+}
 
 export interface TutorialDay { first: Notif[]; three: Notif[]; rest: Notif[] }
-/** Day 1 with the tutorial: 1 + 3 (one needs a reply) + the rest = dayCount(1). */
+/** Day 1 with the tutorial: 1 + 3 (one needs a reply: 母) + the rest = dayTotal(1); 3 replies in all. */
 export function tutorialDay(long = false): TutorialDay {
   const first = [{ ...mk('plain', PLAIN[3]), id: 't-1', time: '今' }];
   const three = [
@@ -88,7 +99,7 @@ export function tutorialDay(long = false): TutorialDay {
     { ...mk('reply', REPLY[2]), id: 't-b', time: '今' },
     { ...mk('plain', PLAIN[0]), id: 't-c', time: '今' },
   ];
-  const g = gen(1, long);
+  const g = gen(1, long, replyCount(1) - 1);
   let drop = first.length + three.length;
   const rest: Notif[] = [];
   for (let i = g.length - 1; i >= 0; i--) {
@@ -98,120 +109,136 @@ export function tutorialDay(long = false): TutorialDay {
   return { first, three, rest };
 }
 
-/* ---------- progression ---------- */
-export function pageSize(cleared: number): number {
-  let size = PAGE_STEPS[0][1];
-  for (const [at, n] of PAGE_STEPS) if (cleared >= at) size = n;
-  return size;
-}
-export function bulkAllowed(cleared: number, day: number, inTutorial: boolean): boolean {
-  const m = bulkMode(day);
-  return !inTutorial && (m === 'approval' || (m === 'on' && cleared >= BULK_AT));
-}
-export function bulkBanned(day: number): boolean { return bulkMode(day) === 'banned'; }
-export const templateOn = (day: number): boolean => day >= FEATURE_DAY.templateReply;
-export const summaryOn = (day: number): boolean => day >= FEATURE_DAY.summary;
-export const aiSortOn = (day: number): boolean => day >= FEATURE_DAY.aiSort;
-export const autoReplyOn = (day: number): boolean => day >= FEATURE_DAY.autoReply;
-export const isExtra = (day: number): boolean => day > END_DAY;
-
-/** Static unlocks plus the 延長戦 ones up to `day`. */
-function unlocksThrough(day: number): Unlock[] {
-  const out = UNLOCKS.slice();
-  for (let d = END_DAY + 1; d <= day; d++) out.push(extraUnlock(d));
-  return out;
-}
-function unlockActive(u: Unlock, day: number): boolean { return !(u.id === 'bulk' && bulkMode(day) !== 'on'); }
+/* ---------- Day 6-: cards made on the fly from the pool ---------- */
+const ROWS: readonly PlainRow[] = [...PLAIN, ...MSG];
 /**
- * Unlocks crossed mid-day when total cleared goes from a to b. The ones reached with the day's
- * last notification (at = the next day's start) wait for the next morning (morningUnlocks).
+ * The next card of a Day 6- stack: one auto swipe's worth, per x (0.85 + r x 0.3), at least 1, at most `pool`.
+ * One in AI_REPLY_EVERY is a reply the AI answered. `r` in [0, 1).
  */
-export function unlocksCrossed(a: number, b: number, day: number): Unlock[] {
-  const next = cumulativeBefore(day + 1);
-  return UNLOCKS.filter(u => a < u.at && b >= u.at && u.at < next && unlockActive(u, day));
-}
-/** Shown on the morning of `day` (after the alarm): unlocks at the day's start, judged by total cleared. */
-export function morningUnlocks(day: number, cleared: number): Unlock[] {
-  const start = cumulativeBefore(day);
-  return unlocksThrough(day).filter(u => u.at >= start && u.at <= cleared && unlockActive(u, day));
-}
-export function nextUnlock(cleared: number, day: number): Unlock | undefined {
-  return unlocksThrough(day + 1).find(u => u.at > cleared && unlockActive(u, day));
+export function makeCard(day: number, pool: number, r: number, seq: number, long = false): Notif | null {
+  if (pool <= 0) return null;
+  const { per } = swipeOf(dayParams(day).rate);
+  const count = Math.min(pool, Math.max(1, Math.round(per * (0.85 + r * 0.3))));
+  const ai = seq % AI_REPLY_EVERY === AI_REPLY_EVERY - 1;
+  const n: Base = ai ? { ...mk('reply', REPLY[Math.floor(seq / AI_REPLY_EVERY) % REPLY.length]), ai: true }
+    : mk('plain', ROWS[(seq * 7) % ROWS.length]);
+  if (long && seq % 3 === 0) longify(n, seq);
+  return { ...n, id: 'd' + day + '-' + seq, time: timeLabel(1 + (seq % 19)), count };
 }
 
-/* ---------- cards: weight, summary, AI sort ---------- */
+/* ---------- counting ---------- */
 /** How many notifications a card stands for. */
-export const weight = (n: Notif): number => (n.group ? n.group.length : 1);
-export const members = (n: Notif): Notif[] => n.group ?? [n];
+export const weight = (n: Notif): number => n.count ?? 1;
 export function countItems(list: readonly Notif[]): number {
   let k = 0;
-  for (const n of list) k += n.group ? n.group.length : 1;
+  for (const n of list) k += n.count ?? 1;
   return k;
 }
-/** Plain notifications, top first, SUMMARY_GROUP per card. The card sits where its first member was. */
-export function summarize(list: readonly Notif[], size = SUMMARY_GROUP): Notif[] {
-  const out: Notif[] = [];
-  let open: Notif[] | null = null;
-  for (const n of list) {
-    if (n.kind !== 'plain' || n.group) { out.push(n); continue; }
-    if (!open || open.length >= size) { open = [n]; out.push({ ...n, id: 'g:' + n.id, group: open }); }
-    else open.push(n);
-  }
-  return out.map(n => (n.group && n.group.length === 1 ? n.group[0] : n)); // a group of one is just the notification
+/** Needs a reply from you (Day 1-5). AI-answered cards never do. */
+export const needsReply = (n: Notif): boolean => n.kind === 'reply' && !n.ai;
+
+/* ---------- what's on, by day ---------- */
+export const manual = (day: number): boolean => day <= MANUAL_LAST_DAY;
+export const templateOn = (day: number): boolean => templateCap(day) > 0;
+export const bulkBanned = (day: number): boolean => manual(day) && BULK_EARLY_COOLDOWN[day - 1] == null;
+export function bulkAllowed(cleared: number, day: number, inTutorial: boolean): boolean {
+  if (inTutorial || bulkBanned(day)) return false;
+  return day > 1 || cleared >= BULK_AT;
 }
-/** Replies first (母 at the very top), then the rest. Order within each part is kept. */
-export function aiSort(list: readonly Notif[]): Notif[] {
-  const mom: Notif[] = [], rep: Notif[] = [], rest: Notif[] = [];
-  for (const n of list) (n.kind !== 'reply' ? rest : n.mom ? mom : rep).push(n);
-  return mom.concat(rep, rest);
-}
-/** The day's stack as the player sees it: raw notifications in, cards out. */
-export function arrangeDay(list: readonly Notif[], day: number): Notif[] {
-  let q = list.slice();
-  if (aiSortOn(day)) q = aiSort(q);
-  if (summaryOn(day)) q = summarize(q);
-  return q;
+export const isExtra = (day: number): boolean => day > END_DAY;
+export function wallpaper(day: number): 'm' | 'e' | 'n' {
+  return day <= WALLPAPER_DAYS[0] ? 'm' : day <= WALLPAPER_DAYS[1] ? 'e' : 'n';
 }
 
-/* ---------- template reply / auto-reply / auto-read ---------- */
-export interface TemplatePlan { sent: Notif[]; awkward: Notif | null }
-/** Template reply: from the top, up to `cap` in a row. Stops at the first card that needs no reply, or 母. */
-export function planTemplate(queue: readonly Notif[], cap: number): TemplatePlan {
-  const sent: Notif[] = [];
-  for (const n of queue) {
-    if (sent.length >= cap) break;
-    if (n.kind !== 'reply' || n.mom) return { sent, awkward: n };
-    sent.push(n);
-  }
-  return { sent, awkward: null };
+/* ---------- unlocks (the black screen at night, docs/balance.md 8) ---------- */
+export interface UnlockCard { head: string; title: string; body: string }
+/** The cards shown before the morning of `day`. Day 3 and Day 6 have two. Day 2 announces its count. */
+export function unlocksCrossed(day: number): UnlockCard[] {
+  day = Math.max(1, Math.min(LAST_DAY, Math.floor(day)));
+  const head = `Day ${day} から`, notes = UNLOCK_NOTE[day] ?? [];
+  if (day === 2) return [{ head, title: `Day 2: ${dayTotal(2)} 件`, body: '' }];
+  const titles = UNLOCK_SPLIT.includes(day) ? unlockTitle(day).split('・') : [unlockTitle(day)];
+  return titles.map((title, i) => ({ head, title, body: notes[i] ?? '' }));
 }
-/** Auto-reply: the first `cap` replies from the top, skipping 母. */
-export function planAutoReply(queue: readonly Notif[], cap: number): Notif[] {
-  const out: Notif[] = [];
-  for (const n of queue) {
-    if (out.length >= cap) break;
-    if (n.kind === 'reply' && !n.mom) out.push(n);
-  }
+
+/* ---------- anger and debt (Day 1-5, docs/balance.md 6) ---------- */
+export type IgnoreHow = 'x' | 'swipe' | 'bulk';
+export interface AngerStep { anger: number; debt: number; insert: boolean }
+/**
+ * A reply cleared without answering. `again` = it was already a follow-up.
+ * First time: debt +1, anger + ignore. Again: anger + again, no debt. Both send the next follow-up.
+ * With debt at DEBT_CAP: nothing is sent and the anger doubles.
+ */
+export function angerOnIgnore(person: string, how: IgnoreHow, debt: number, again = false): AngerStep {
+  const a = ANGER[person];
+  if (!a) return { anger: 0, debt: 0, insert: false };
+  const v = how === 'bulk' && a.bulk != null ? a.bulk : again ? a.again : a.ignore;
+  if (debt >= DEBT_CAP) return { anger: v * 2, debt: 0, insert: false };
+  return { anger: v, debt: again ? 0 : 1, insert: true };
+}
+/** A reply sent. Answering a follow-up pays one debt back. */
+export function angerOnReply(person: string, how: 'hand' | 'template', followUp = false): { anger: number; debt: number } {
+  const a = ANGER[person];
+  return { anger: a ? (how === 'hand' ? a.reply : a.template) : 0, debt: followUp ? -1 : 0 };
+}
+/** Where the follow-up goes in a stack of `len` cards (10 down; 課長 5; the end if shorter). */
+export function followUpAt(person: string, len: number): number {
+  return Math.max(0, Math.min(len, ANGER[person]?.at ?? 10));
+}
+/** The follow-up card: same sender, the n-th line (3rd and after repeat the 3rd). */
+export function followUp(src: Notif, ask: number, id: string): Notif {
+  const lines = FOLLOW[src.t];
+  const b = lines ? lines[Math.min(ask, lines.length) - 1] : src.follow ?? src.b;
+  const n: Notif = { kind: 'reply', app: src.app, h: src.h, g: src.g, t: src.t, b, id, time: '今', head: src.head, follow: src.follow, rep: src.rep, ask };
+  if (src.mom) n.mom = true;
+  return n;
+}
+export const angerAdd = (v: number, d: number): number => Math.max(0, v + d);
+export const angerFull = (person: string, v: number): boolean => !!ANGER[person] && v >= ANGER[person].cap;
+/** One step before the cap: the gauge turns red. */
+export const angerHot = (person: string, v: number): boolean => !!ANGER[person] && v >= ANGER[person].cap - 1;
+/** Every night: everyone - NIGHT_COOL, not below 0. */
+export function nightCool(anger: Readonly<Record<string, number>>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const k of Object.keys(anger)) out[k] = Math.max(0, anger[k] - NIGHT_COOL);
   return out;
 }
-/** Auto-read: cards that need no reply, top first, until `count` notifications. */
-export function planAutoRead(queue: readonly Notif[], count: number, skip?: ReadonlySet<string>): Notif[] {
-  const out: Notif[] = [];
-  let k = 0;
-  for (const n of queue) {
-    if (k >= count) break;
-    if (n.kind === 'reply' || (skip && skip.has(n.id))) continue;
-    out.push(n); k += weight(n);
-  }
-  return out;
+/** 母's card has been on screen since `seenAt` (0 = not on screen): time for a 「おーい！」? */
+export function momNudgeDue(seenAt: number, now: number, nudges: number): boolean {
+  return seenAt > 0 && nudges < MOM_NUDGE_MAX && now - seenAt >= MOM_NUDGE_SEC * 1000;
 }
-/** The other side's puzzled answer to an awkward reply: "ショップ: ……？" / "母: なにが？". */
-export function awkwardLine(n: Notif): string {
-  const who = n.kind === 'plain' ? n.app : n.t;
-  if (who === '母') return `母: ${AWKWARD_MOM}`;
-  let h = 0;
-  for (const c of n.id) h = (h * 31 + c.charCodeAt(0)) | 0;
-  return `${who}: ${AWKWARD[Math.abs(h) % AWKWARD.length]}`;
+
+/* ---------- auto-read pacing ---------- */
+/** The next swipe time after one at `next`. A tab that slept more than FX.autoLagMs restarts from now (no backlog burst). */
+export function nextSwipe(now: number, next: number, iv: number): number {
+  const n = next + iv;
+  return n < now - FX.autoLagMs ? now : n;
+}
+
+/* ---------- the bulk (Day 6-): which cards blow away, and how much comes from the pool ---------- */
+export interface BulkTake { cards: number; onCards: number; fromPool: number; amount: number }
+/**
+ * `counts`: the visible cards' items, top first. Cards go from the top while the sum stays within `amount`
+ * (the first always goes; if it alone is bigger, the amount becomes its count). The rest comes from the pool.
+ */
+export function bulkTake(counts: readonly number[], amount: number, pool: number): BulkTake {
+  let on = 0, k = 0;
+  for (const c of counts) { if (on + c > amount && k) break; on += c; k++; }
+  const fromPool = Math.min(Math.max(0, pool), Math.max(0, amount - on));
+  return { cards: k, onCards: on, fromPool, amount: on + fromPool };
+}
+
+/* ---------- the time a day takes (docs/balance.md 3; the table and the tests use it, the game doesn't) ---------- */
+/** Bulk at 0 s, then 1 s after each cooldown; auto-read stops for bulkGapMs after each bulk. Seconds. */
+export function estimate(p: DayParams, autoOn = true): number {
+  const gap = FX.bulkGapMs / 1000, show = FX.bulkShowMs / 1000, react = 1.0, dt = 0.005;
+  let t = 0, R = p.total, bulkAt = 0, pauseTo = 0;
+  while (R > 0 && t < 3600) {
+    if (p.blk > 0 && t >= bulkAt) { R -= p.blk; bulkAt = t + show + p.bcd + react; pauseTo = t + gap; }
+    if (autoOn && t >= pauseTo) R -= p.rate * dt;
+    t += dt;
+  }
+  return t;
 }
 
 /* ---------- bursts: fly the visible cards, count everything within FX.burstMaxMs ---------- */
@@ -241,37 +268,33 @@ export function burstPlan(n: number, shown: number, o: BurstOpts = {}): BurstPla
   return { gap, fly, steps, end: steps.length ? steps[steps.length - 1].at : 0 };
 }
 
-/* ---------- checkpoints (resume after a failure) ---------- */
-export interface DoneEntry { id: string; replied: boolean }
-/** What a day needs to be rebuilt at any checkpoint. */
-export interface DayLog {
-  day: number;
-  startCleared: number;
-  startReplied: number;
-  /** the day's raw notifications in their starting order (before summary / AI sort) */
-  initial: Notif[];
-  /** processed notifications, in the order they were counted */
-  done: DoneEntry[];
+/* ---------- the day change (docs/balance.md 8) ---------- */
+export type StepKind = 'night' | 'blackout' | 'unlock' | 'morning' | 'blink' | 'seven' | 'alarm' | 'fill' | 'start' | 'ending' | 'trueend';
+export interface Step { k: StepKind; ms: number; tap?: boolean; clock?: string; day: number; u?: UnlockCard }
+/** From the alarm's morning (5-10) of `day`. Taps wait; `ms` is the time before input (or the step's length). */
+export function morningSteps(day: number, rm = false): Step[] {
+  return [
+    { k: 'morning', ms: TL.fadeIn, clock: '6:59', day },
+    { k: 'blink', ms: rm ? TL.blinkRm : TL.blink, clock: '6:59', day },
+    { k: 'seven', ms: TL.hold700, clock: '7:00', day },
+    { k: 'alarm', ms: 0, tap: true, clock: '7:00', day },
+    { k: 'fill', ms: rm ? TL.fillRm : TL.fill, day },
+    { k: 'start', ms: rm ? TL.startRm : TL.start, day },
+  ];
 }
-export function checkpointFor(dayDone: number, every = CHECKPOINT): number {
-  return every > 0 ? Math.floor(dayDone / every) * every : 0;
+/** The black screen's unlock cards for `day` (step 4). Each waits for a tap after unlockMinMs. */
+export function unlockSteps(day: number): Step[] {
+  return unlocksCrossed(day).map(u => ({ k: 'unlock' as const, ms: TL.unlockMinMs, tap: true, day, u }));
 }
-export interface Restored { done: number; cleared: number; replied: number; queue: Notif[]; log: DayLog }
-/** Rebuild the state right after the last checkpoint of the day (or the day's start). The queue is raw: arrangeDay() it. */
-export function restoreAtCheckpoint(log: DayLog, every = CHECKPOINT): Restored {
-  const k = checkpointFor(log.done.length, every);
-  const done = log.done.slice(0, k), ids = new Set(done.map(d => d.id));
-  return {
-    done: k,
-    cleared: log.startCleared + k,
-    replied: log.startReplied + done.filter(d => d.replied).length,
-    queue: log.initial.filter(n => !ids.has(n.id)),
-    log: { ...log, done },
-  };
-}
-export function retryLabel(dayDone: number, every = CHECKPOINT): string {
-  const k = checkpointFor(dayDone, every);
-  return k > 0 ? `${k.toLocaleString('ja-JP')} 件目からやり直す` : 'この日をやり直す';
+/** After clearing `day`: night (1-3), then the ending / the true end, or the next day's unlocks and morning. */
+export function dayChange(day: number, rm = false): Step[] {
+  const night: Step[] = [
+    { k: 'night', ms: rm ? TL.blinkRm : TL.blink, clock: '23:59', day },
+    { k: 'blackout', ms: rm ? TL.blackoutRm : TL.blackout, clock: '0:00', day },
+  ];
+  if (day >= LAST_DAY) return [...night, { k: 'trueend', ms: 0, day }];
+  if (day === END_DAY) return [...night, { k: 'ending', ms: 0, day }];
+  return [...night, ...unlockSteps(day + 1), ...morningSteps(day + 1, rm)];
 }
 
 /* ---------- tutorial skip ---------- */
@@ -290,9 +313,4 @@ const WD = ['日', '月', '火', '水', '木', '金', '土'];
 export function dateLabel(day: number): string {
   const d = new Date(DAY1 + (day - 1) * 86400000);
   return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${WD[d.getUTCDay()]}曜日`;
-}
-/** The date on the 部長's stamp: "25.12.12". */
-export function stampDate(day: number): string {
-  const d = new Date(DAY1 + (day - 1) * 86400000);
-  return `${String(d.getUTCFullYear()).slice(2)}.${d.getUTCMonth() + 1}.${d.getUTCDate()}`;
 }

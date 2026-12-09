@@ -1,26 +1,25 @@
 /* Share sheet: X / Bluesky / LINE / copy, with a manual-copy fallback. */
-import { END_DAY } from './balance';
+import { END_DAY, LAST_DAY } from './balance';
 import { $, SP_SOFT, env, fmt } from './dom';
-import { S, rec, recBump, recSave } from './state';
+import { S, rec } from './state';
 
 /** The page's own address, so links follow whichever host serves the game (workers.dev now, a custom domain later). */
 const SHARE_URL = location.origin + location.pathname;
-export type ShareCtx = 'fail' | 'day' | 'end';
+export type ShareCtx = 'fail' | 'day' | 'end' | 'trueend';
 let shareStr = '';
 
 export function shareOpen(ctx: ShareCtx): void {
-  recBump(); recSave();
-  const d = rec.bestDay || S.day, c = rec.bestCleared;
-  const head = { fail: '既読スルーで終了', day: `Day ${S.day} をクリア`, end: '通知ゼロを達成' }[ctx];
-  const text = d > END_DAY && ctx !== 'end'
-    ? `通知ゼロを達成したあと、延長戦 Day ${d} まで通知を ${fmt(c)} 件消化しました。${ctx === 'fail' ? '既読スルーで終了。' : ''}#通知ゼロ`
-    : ctx === 'end' || (rec.allClear && ctx !== 'fail')
-    ? `${END_DAY} 日間で通知を ${fmt(c)} 件消化して、通知ゼロを達成しました。#通知ゼロ`
-    : ctx === 'fail' ? `通知を ${fmt(c)} 件消化して Day ${d} まで到達しました。既読スルーで終了。#通知ゼロ`
-      : `通知を ${fmt(c)} 件消化して Day ${d} まで到達しました。#通知ゼロ`;
+  // 'day' is shared from the next morning's alarm: the day just cleared
+  const d = ctx === 'day' ? Math.max(1, S.day - 1) : S.day, c = S.cleared;
+  const best = rec.best[d];
+  const head = { fail: '既読スルーで終了', day: `Day ${d} をクリア`, end: '通知ゼロを達成', trueend: `Day ${LAST_DAY} まで完走` }[ctx];
+  const text = ctx === 'trueend' ? `${LAST_DAY} 日間で通知を ${fmt(c)} 件消化しました。#通知ゼロ`
+    : ctx === 'end' ? `${END_DAY} 日間で通知を ${fmt(c)} 件消化して、通知ゼロを達成しました。#通知ゼロ`
+    : ctx === 'fail' ? `通知を ${fmt(c)} 件消化して Day ${d} で既読スルーがバレました。#通知ゼロ`
+    : `Day ${d} の通知を${best != null ? ` ${best.toFixed(1)} 秒で` : ''}消化。累計 ${fmt(c)} 件。#通知ゼロ`;
   shareStr = text;
   $('#rcT').textContent = head; $('#rcB').textContent = text; $('#rcD').textContent = 'Day ' + d; $('#rcC').textContent = fmt(c);
-  $('#rcNow').textContent = S.cleared < c ? `今回: Day ${S.day} ・ 累計 ${fmt(S.cleared)} 件` : '今回が最高記録です';
+  $('#rcNow').textContent = best != null ? `Day ${d} のベスト ${best.toFixed(1)} 秒` : '';
   const e = encodeURIComponent;
   $<HTMLAnchorElement>('#shX').href = `https://x.com/intent/post?text=${e(text)}&url=${e(SHARE_URL)}`;
   $<HTMLAnchorElement>('#shBs').href = `https://bsky.app/intent/compose?text=${e(text + ' ' + SHARE_URL)}`;
@@ -51,6 +50,6 @@ export function initShare(): void {
   $('#shClose').onclick = () => $('#share').classList.remove('show');
   $('#share').onclick = e => { if ((e.target as Element).id === 'share') $('#share').classList.remove('show'); };
   $('#fShare').onclick = () => shareOpen('fail');
-  $('#eShare').onclick = () => shareOpen('end');
+  $('#eShare').onclick = () => shareOpen($('#end').classList.contains('true') ? 'trueend' : 'end');
   $('#alarmShare').onclick = () => shareOpen('day');
 }
