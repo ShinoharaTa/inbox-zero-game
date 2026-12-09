@@ -1,0 +1,8 @@
+{
+  // Static site on Workers: `npm run build` writes dist/, Workers serves it as assets.
+  "name": "inbox-zero-game",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}

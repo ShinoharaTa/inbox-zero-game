@@ -3,7 +3,8 @@ import { END_DAY } from './balance';
 import { $, SP_SOFT, env, fmt } from './dom';
 import { S, rec, recBump, recSave } from './state';
 
-const SHARE_URL = 'https://example.com';
+/** The page's own address, so links follow whichever host serves the game (workers.dev now, a custom domain later). */
+const SHARE_URL = location.origin + location.pathname;
 export type ShareCtx = 'fail' | 'day' | 'end';
 let shareStr = '';
 
