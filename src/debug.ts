@@ -32,7 +32,7 @@ export function initDebug(): void {
     const close = () => $('#dbg').classList.remove('show');
     if (d.startsWith('day')) { const n = +d.slice(3); hideTimeline(); if (!manual(n)) S.anger = {}; startDay(n, cumulativeBefore(n), { noTut: true }); playNow(); close(); }
     if (d === 'tut') { rec.tut = 0; recSave(); hideTimeline(); S.replied = 0; startDay(1, 0, { tut: true }); playNow(); close(); }
-    if (d === 'morning') { hideTimeline(); startDay(S.day, cumulativeBefore(S.day), { noTut: true }); runSteps(dayChange(S.day - 1, env.rm).slice(2)); close(); }
+    if (d === 'morning') { hideTimeline(); startDay(S.day, cumulativeBefore(S.day), { noTut: true }); runSteps(dayChange(S.day - 1, env.rm).filter(s => s.k !== 'night' && s.k !== 'blackout')); close(); }
     if (d === 'left10') setLeft(10);
     if (d === 'left0') { setLeft(0); close(); }
     if (d === 'cd0') { S.bulkCdUntil = 0; S.busyUntil = 0; hud(); }

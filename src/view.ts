@@ -171,14 +171,12 @@ export function flyOut(el: HTMLElement, how: string, o: FlyOpts = {}): void {
       { duration: o.dur || FX.bulkCardMs, delay: o.delay || 0, easing: 'cubic-bezier(.5,0,.75,.4)', fill: 'forwards' });
   } else if (how === 'reply') {
     a = el.animate([{ transform: 'none', offset: 0 }, { transform: 'translateY(-2px) scale(1.02)', offset: 0.45, easing: 'cubic-bezier(.5,0,.9,.4)' }, { transform: 'translateY(-70px) scale(.86)', opacity: 0 }], { duration: o.dur || 560, delay: o.delay || 0, fill: 'forwards' });
-  } else { // 'x': press in, then flung sideways
+  } else { // 'x': straight off sideways (the press itself shows on pointerdown: .card.press .cv)
     const dir = o.dir || 1;
     a = el.animate([
-      { transform: 'none', easing: 'cubic-bezier(.2,.8,.2,1)' },
-      { transform: `translateX(${-dir * 8}px) scale(.93)`, offset: 0.24, easing: 'cubic-bezier(.55,0,.75,.15)' },
-      { transform: `translateX(${dir * (w * 0.6)}px) rotate(${dir * 6}deg) scale(.91)`, opacity: 1, offset: 0.75 },
-      { transform: `translateX(${dir * (w + 60)}px) rotate(${dir * 10}deg) scale(.9)`, opacity: 0 },
-    ], { duration: o.dur || 430, delay: o.delay || 0, fill: 'forwards' });
+      { transform: 'none', opacity: 1 },
+      { transform: `translateX(${dir * (w + 60)}px) rotate(${dir * 10}deg) scale(.95)`, opacity: 0 },
+    ], { duration: o.dur || 260, delay: o.delay || 0, easing: 'cubic-bezier(.4,0,.6,1)', fill: 'forwards' });
   }
   a.onfinish = () => { el.remove(); };
   els.delete(el.dataset.id!);
@@ -257,28 +255,53 @@ export function hideCombo(kind?: string): void {
 }
 export const comboShowing = (): string => comboKind;
 
-/* ---------- heads-up banner ---------- */
+/* ---------- heads-up banner (under the HUD, so the counter and the timer stay in sight) ---------- */
 // unlocks and tutorial arrivals share the queue, so they line up in order
 export interface BannerItem { tag: string; t: string; b: string; g?: string; h?: number; hold?: number; onShow?: () => void; tut?: boolean }
 const bq: BannerItem[] = [];
-let bBusy = false;
+let bBusy = false, bT = 0, bShown = false;
+const bEl = $('#banner');
+const B_OFF: Keyframe = { transform: 'translateY(-18px) scale(.97)', opacity: 0 };
 export function banner(x: BannerItem): void { bq.push(x); if (!bBusy) nextBanner(); }
 /** Drop queued tutorial arrivals (used when the tutorial is skipped). */
 export function dropTutorialBanners(): void { for (let i = bq.length - 1; i >= 0; i--) if (bq[i].tut) bq.splice(i, 1); }
 function nextBanner(): void {
   const x = bq.shift();
   if (!x) { bBusy = false; return; }
-  bBusy = true;
-  const el = $('#banner'), ic = $('#bnIc');
-  el.classList.toggle('msg', !!x.g); ic.classList.toggle('un', !x.g); ic.textContent = x.g || '!'; ic.style.setProperty('--h', String(x.h || 0));
+  bBusy = true; bShown = true;
+  const ic = $('#bnIc');
+  bEl.classList.toggle('msg', !!x.g); bEl.classList.toggle('tut', !!x.tut); ic.classList.toggle('un', !x.g); ic.textContent = x.g || '!'; ic.style.setProperty('--h', String(x.h || 0));
   $('#bnTag').textContent = x.tag; $('#bnTtl').textContent = x.t; $('#bnTxt').textContent = x.b;
+  bEl.classList.add('on');
   const s = SP_SOFT();
-  anim(el, [{ transform: 'translateY(-140%)' }, { transform: 'none' }], { duration: s.d, easing: s.e, fill: 'forwards' });
+  anim(bEl, [B_OFF, { transform: 'none', opacity: 1 }], { duration: s.d, easing: s.e, fill: 'forwards' });
   if (x.onShow) x.onShow();
-  setTimeout(() => {
-    const a = anim(el, [{ transform: 'none' }, { transform: 'translateY(-140%)' }], { duration: 240, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
-    a.onfinish = () => setTimeout(nextBanner, 80);
-  }, x.hold || 2800);
+  bT = window.setTimeout(() => closeBanner(), x.hold || FX.bannerMs);
+}
+/** Close the banner now (its time is up, a tap, or an upward swipe). `dy`: how far it was dragged up. */
+function closeBanner(dy = 0): void {
+  if (!bShown) return;
+  bShown = false; clearTimeout(bT);
+  bEl.classList.remove('on');
+  const from: Keyframe = dy ? { transform: `translateY(${dy}px)`, opacity: 1 } : { transform: 'none', opacity: 1 };
+  const a = anim(bEl, [from, B_OFF], { duration: 200, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+  a.onfinish = () => setTimeout(nextBanner, 80);
+}
+{
+  let sy = 0, pid: number | null = null, dy = 0;
+  bEl.addEventListener('pointerdown', e => { if (!bShown) return; pid = e.pointerId; sy = e.clientY; dy = 0; try { bEl.setPointerCapture(pid); } catch { /* ignore */ } });
+  bEl.addEventListener('pointermove', e => {
+    if (e.pointerId !== pid) return;
+    dy = Math.min(0, e.clientY - sy);
+    bEl.getAnimations().forEach(a => a.cancel());
+    bEl.style.transform = `translateY(${dy}px)`;
+  });
+  const up = (e: PointerEvent): void => {
+    if (e.pointerId !== pid) return;
+    pid = null; bEl.style.transform = '';
+    closeBanner(dy); // a tap or any upward swipe closes it
+  };
+  bEl.addEventListener('pointerup', up); bEl.addEventListener('pointercancel', up);
 }
 
 /* ---------- the big clock (night / morning) ---------- */
