@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { AI_REPLY_EVERY, ANGER, DEBT_CAP, END_DAY, FX, LAST_DAY, MOM_NUDGE_MAX, MOM_NUDGE_SEC, TL, dayParams, dayTotal, replyCount, swipeOf } from '../src/balance';
 import { FOLLOW } from '../src/content';
 import {
-  angerAdd, angerFull, angerHot, angerOnIgnore, angerOnReply, bulkAllowed, bulkBanned, bulkTake, countItems, dateLabel, dayChange,
-  followUp, followUpAt, gen, makeCard, manual, momNudgeDue, morningSteps, needsReply, nextSwipe, nightCool, rng,
+  angerAdd, angerFull, angerHot, angerOnIgnore, angerOnReply, bulkAllowed, bulkBanned, bulkTake, clearCapMs, countItems, dateLabel, dayChange,
+  fullChange, followUp, followUpAt, gen, makeCard, manual, momNudgeDue, morningSteps, needsReply, nextSwipe, nightCool, rng,
   skipTutorialQueue, templateOn, tutorialDay, unlocksCrossed, wallpaper, type Notif,
 } from '../src/logic';
 
@@ -91,11 +91,18 @@ describe('unlocks', () => {
   it('Day 3 and Day 6 have two cards, Day 2 announces its count', () => {
     expect(unlocksCrossed(3).map(u => u.title)).toEqual(['定型返信（3 件）', '一括禁止']);
     expect(unlocksCrossed(3)[1].body).toBe('同期会への誤爆につき');
-    expect(unlocksCrossed(6).map(u => u.title)).toEqual(['自動既読（3 件/秒）', 'AI 自動返信']);
+    expect(unlocksCrossed(6).map(u => u.title)).toEqual(['自動既読（5 件/秒）', 'AI 自動返信']);
     expect(unlocksCrossed(2)).toEqual([{ head: 'Day 2 から', title: 'Day 2: 30 件', body: '' }]);
-    expect(unlocksCrossed(9)).toEqual([{ head: 'Day 9 から', title: '一括の休み 10 → 4 秒', body: '必殺技が早く戻る' }]);
+    expect(unlocksCrossed(9)).toEqual([{ head: 'Day 9 から', title: '一括の休み 10 → 4 秒', body: '必殺技が早く戻る', num: { pre: '一括の休み ', from: 10, to: 4, post: ' 秒' } }]);
     expect(unlocksCrossed(17)[0].body).toBe('');
     expect(unlocksCrossed(60)[0].title).toBe('一括 1 回 2.48B → 3.57B 件');
+  });
+  it('a card that changes a number carries old -> new for the count-up; split and plain cards do not', () => {
+    expect(unlocksCrossed(31)[0].num).toEqual({ pre: '自動既読 ', from: 5500, to: 11400, post: ' 件/秒' });
+    expect(unlocksCrossed(7)[0].num).toMatchObject({ from: 5, to: 6 });
+    expect(unlocksCrossed(17)[0].num).toEqual({ pre: '一括の威力 ', from: 5.6, to: 5.9, post: '%', dec: 1 });
+    expect(unlocksCrossed(6).some(u => u.num)).toBe(false);
+    expect(unlocksCrossed(2)[0].num).toBeUndefined();
   });
 });
 
@@ -204,6 +211,25 @@ describe('the day change (docs/balance.md 8)', () => {
   });
   it('boot / resume starts at the morning (step 5)', () => {
     expect(kinds(morningSteps(1))).toEqual(['morning', 'blink', 'seven', 'alarm', 'fill', 'start']);
+  });
+  it('full only on the milestones: into Day 6, Day 14, Day 15, a new unit (K / M / B) and Day 60', () => {
+    const full = Array.from({ length: LAST_DAY }, (_, i) => i + 1).filter(fullChange);
+    // clearing these: 5 -> Day 6, 14 -> the ending, 17 -> 13.0K, 30 -> 1.38M, 49 -> 1.37B, 60 -> the true end
+    expect(full).toEqual([5, END_DAY, 17, 30, 49, LAST_DAY]);
+    expect(clearCapMs(5)).toBe(TL.clearMs);
+    expect(clearCapMs(10)).toBe(TL.clearShortMs);
+  });
+  it('a plain day goes short: black -> unlocks -> the alarm at 7:00 -> a shorter fill -> START', () => {
+    const s = dayChange(10);
+    expect(kinds(s)).toEqual(['blackout', 'unlock', 'morning', 'alarm', 'fill', 'start']);
+    expect(s.map(x => x.ms)).toEqual([TL.blackoutShort, TL.unlockMinMs, TL.fadeIn, 0, TL.fillShort, TL.start]);
+    expect(s.filter(x => x.tap).map(x => x.k)).toEqual(['unlock', 'alarm']);
+    expect(s.slice(1).every(x => x.day === 11)).toBe(true);
+    expect(s[2].clock).toBe('7:00');
+    // about 4 s without the taps (the clear caption included)
+    const t = TL.clearShortMs + s.reduce((a, x) => a + x.ms, 0);
+    expect(t).toBeGreaterThanOrEqual(3500);
+    expect(t).toBeLessThanOrEqual(4500);
   });
   it('reduced motion: shorter blinks, blackout, fill and START; taps stay', () => {
     const s = dayChange(5, true);

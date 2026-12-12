@@ -2,7 +2,7 @@
 import {
   AI_REPLY_EVERY, ANGER, BULK_AT, BULK_EARLY_COOLDOWN, DEBT_CAP, END_DAY, FX, LAST_DAY, MANUAL_LAST_DAY, MOM, MOM_FROM_DAY,
   MOM_NUDGE_MAX, MOM_NUDGE_SEC, MOM_PER_DAY, MSG_RATE, NIGHT_COOL, REPLY_SAFE_HEAD, TL, UNLOCK_NOTE, UNLOCK_SPLIT, WALLPAPER_DAYS,
-  dayParams, dayTotal, replyCount, swipeOf, templateCap, unlockTitle, type DayParams,
+  dayParams, dayTotal, replyCount, swipeOf, templateCap, unitOf, unlockNum, unlockTitle, type DayParams, type UnlockNum,
 } from './balance';
 import { FOLLOW, LONG_B, LONG_T, MSG, PLAIN, REPLY, type PlainRow, type ReplyRow } from './content';
 
@@ -151,14 +151,17 @@ export function wallpaper(day: number): 'm' | 'e' | 'n' {
 }
 
 /* ---------- unlocks (the black screen at night, docs/balance.md 8) ---------- */
-export interface UnlockCard { head: string; title: string; body: string }
+export interface UnlockCard { head: string; title: string; body: string; num?: UnlockNum }
 /** The cards shown before the morning of `day`. Day 3 and Day 6 have two. Day 2 announces its count. */
 export function unlocksCrossed(day: number): UnlockCard[] {
   day = Math.max(1, Math.min(LAST_DAY, Math.floor(day)));
   const head = `Day ${day} から`, notes = UNLOCK_NOTE[day] ?? [];
   if (day === 2) return [{ head, title: `Day 2: ${dayTotal(2)} 件`, body: '' }];
-  const titles = UNLOCK_SPLIT.includes(day) ? unlockTitle(day).split('・') : [unlockTitle(day)];
-  return titles.map((title, i) => ({ head, title, body: notes[i] ?? '' }));
+  if (!UNLOCK_SPLIT.includes(day)) {
+    const num = unlockNum(day), card: UnlockCard = { head, title: unlockTitle(day), body: notes[0] ?? '' };
+    return [num ? { ...card, num } : card];
+  }
+  return unlockTitle(day).split('・').map((title, i) => ({ head, title, body: notes[i] ?? '' }));
 }
 
 /* ---------- anger and debt (Day 1-5, docs/balance.md 6) ---------- */
@@ -247,8 +250,9 @@ export interface BurstPlan { gap: number; fly: number[]; steps: BurstStep[]; end
 export interface BurstOpts { lead?: number; gap?: number; countDelay?: number; maxMs?: number; maxSteps?: number }
 /**
  * `n` cards, the first `shown` of them on screen. Shown cards fly one after another and are counted
- * as they pass, at most `maxSteps` times; the rest are counted together with the last one. However
- * large `n` is, the last count lands within maxMs.
+ * as they pass, at most `maxSteps` times; the rest (not on screen) are counted with the first one, so the
+ * counter moves right after the press. However large `n` is, the last count lands within maxMs.
+ * Steps are in time order; together their [from, to) ranges cover 0..n once.
  */
 export function burstPlan(n: number, shown: number, o: BurstOpts = {}): BurstPlan {
   const maxMs = o.maxMs ?? FX.burstMaxMs, countDelay = Math.min(o.countDelay ?? 120, maxMs);
@@ -261,10 +265,7 @@ export function burstPlan(n: number, shown: number, o: BurstOpts = {}): BurstPla
     const to = Math.min(V, i + per);
     steps.push({ at: fly[to - 1] + countDelay, from: i, to });
   }
-  if (n > V) {
-    if (steps.length) steps[steps.length - 1].to = n;
-    else steps.push({ at: lead + countDelay, from: 0, to: n });
-  }
+  if (n > V) steps.unshift({ at: steps.length ? steps[0].at : lead + countDelay, from: V, to: n });
   return { gap, fly, steps, end: steps.length ? steps[steps.length - 1].at : 0 };
 }
 
@@ -286,8 +287,34 @@ export function morningSteps(day: number, rm = false): Step[] {
 export function unlockSteps(day: number): Step[] {
   return unlocksCrossed(day).map(u => ({ k: 'unlock' as const, ms: TL.unlockMinMs, tap: true, day, u }));
 }
-/** After clearing `day`: night (1-3), then the ending / the true end, or the next day's unlocks and morning. */
+/**
+ * The full day change (all of docs/balance.md 8) after clearing `day`: into Day 6, the ending (Day 14), the true end
+ * (Day 60), and into a day whose count first needs a new unit (13.0K, 1.38M, 1.37B). Day 15 comes from the ending,
+ * which is always full. Other days take the short change.
+ */
+export function fullChange(day: number): boolean {
+  const next = day + 1;
+  return next === MANUAL_LAST_DAY + 1 || day === END_DAY || next === END_DAY + 1 || day >= LAST_DAY
+    || unitOf(dayTotal(next)) !== unitOf(dayTotal(day));
+}
+/** How long "Day N cleared" shows before the change. */
+export const clearCapMs = (day: number): number => (fullChange(day) ? TL.clearMs : TL.clearShortMs);
+/**
+ * After clearing `day`: night (1-3), then the ending / the true end, or the next day's unlocks and morning.
+ * Plain days (not fullChange) go short: black at once -> unlocks -> the alarm (7:00) -> a shorter fill -> START.
+ */
 export function dayChange(day: number, rm = false): Step[] {
+  if (!fullChange(day)) {
+    const next = day + 1;
+    return [
+      { k: 'blackout', ms: rm ? TL.blackoutRm : TL.blackoutShort, clock: '0:00', day },
+      ...unlockSteps(next),
+      { k: 'morning', ms: TL.fadeIn, clock: '7:00', day: next },
+      { k: 'alarm', ms: 0, tap: true, clock: '7:00', day: next },
+      { k: 'fill', ms: rm ? TL.fillRm : TL.fillShort, day: next },
+      { k: 'start', ms: rm ? TL.startRm : TL.start, day: next },
+    ];
+  }
   const night: Step[] = [
     { k: 'night', ms: rm ? TL.blinkRm : TL.blink, clock: '23:59', day },
     { k: 'blackout', ms: rm ? TL.blackoutRm : TL.blackout, clock: '0:00', day },
