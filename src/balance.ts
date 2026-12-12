@@ -33,11 +33,11 @@ export const TOTALS: Record<number, number> = {
   29: 700000, 30: 957000,
 };
 /** Day 6: auto-read items/s, bulk % of the day, bulk cooldown s. */
-export const BASE = { rate: 3, pct: 5.6, bcd: 10 };
+export const BASE = { rate: 5, pct: 5.6, bcd: 10 };
 export type Change = Partial<typeof BASE>;
 /** Day 6-30: what changes on the day (the prototype's UNLOCKS, 3rd column). */
 export const UNLOCK_CHANGES: [day: number, change: Change][] = [
-  [6, {}], [7, { rate: 4 }], [8, { rate: 5 }], [9, { bcd: 4 }], [10, { rate: 7 }], [11, { rate: 8 }], [12, { rate: 10 }],
+  [6, {}], [7, { rate: 6 }], [8, { rate: 7 }], [9, { bcd: 4 }], [10, { rate: 8 }], [11, { rate: 9 }], [12, { rate: 10 }],
   [13, { bcd: 2 }], [14, { rate: 17 }], [15, { rate: 25 }], [16, { rate: 35 }], [17, { pct: 5.9 }], [18, { rate: 70 }],
   [19, { rate: 100 }], [20, { pct: 6.2 }], [21, { rate: 200 }], [22, { rate: 300 }], [23, { pct: 6.5 }], [24, { rate: 600 }],
   [25, { rate: 900 }], [26, { pct: 6.7 }], [27, { rate: 1900 }], [28, { rate: 2700 }], [29, { pct: 6.9 }], [30, { rate: 5500 }],
@@ -89,35 +89,50 @@ export const NIGHT_COOL = 2;
  * beyond this restarts the beat from now.
  * floatEveryIv: below this the +N floats are batched every floatBatchMs. bulkShowMs: the bulk show (cooldown starts after).
  * bulkGapMs: the stack refills this long after a bulk. countTau*: the counter's spin. burstMaxMs: a burst is counted within this.
+ * floatMergeIv: at or below this the auto +N floats one per floatMerge swipes. bulkBufferMs: a bulk press this close to the
+ * cooldown's end fires when it ends. bannerMs: a heads-up banner stays this long (a tap or an upward swipe closes it).
+ * zeroHoldMs / zeroPopMs: the counter rests at 0, then the 0 pops. unlockCountMs: an unlock's old -> new value counts up.
  */
 export const FX = {
   swipeMinIv: 100, ghostIv: 120, autoLagMs: 100, floatEveryIv: 80, floatBatchMs: 300, floatMax: 10, floatMaxRm: 2, autoFirstMs: 250,
   bulkShowMs: 900, bulkGapMs: 520, bulkCardMs: 440, bulkCardGap: 45, bulkBigMs: 1100, bulkShowRmMs: 100, bulkBigRmMs: 600,
   countTauMs: 110, countTauBulkMs: 260, countBulkMs: 1100, aiFloatMs: 600,
   burstMaxMs: 600, burstSlackMs: 100,
+  floatMergeIv: 100, floatMerge: 2, bulkBufferMs: 300, bannerMs: 1600, zeroHoldMs: 120, zeroPopMs: 320, unlockCountMs: 500,
 };
-/** The day change (docs/balance.md 8), ms. *Rm: with reduced motion. */
+/** The counter on top (#left) shows this many significant digits from 10,000 (956.4K, 51.32B), so it moves every frame. */
+export const LEFT_DIGITS = 4;
+/** The day change (docs/balance.md 8), ms. *Rm: with reduced motion. *Short: the short change on plain days. */
 export const TL = {
   blink: 2000, blackout: 1500, unlockMinMs: 600, fadeIn: 400, hold700: 1000, fill: 2000, start: 800, clearMs: 1200,
   blinkRm: 1000, blackoutRm: 300, fillRm: 300, startRm: 400,
+  clearShortMs: 800, blackoutShort: 300, fillShort: 1000,
 };
 
 /* ---------- numbers ---------- */
 const nf = new Intl.NumberFormat('ja-JP');
 const UNITS: [number, string][] = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
-/** Up to 9,999 as is; then K / M / B / T with 3 significant digits (12.3K, 957K, 1.38M, 51.7B). 999.6K is 1.00M. */
-export function fmt(n: number): string {
+/**
+ * Up to 9,999 as is; then K / M / B / T with `digits` significant digits (3: 12.3K, 957K, 1.38M, 51.7B; 4: 956.4K, 51.32B).
+ * 999.6K is 1.00M.
+ */
+export function fmt(n: number, digits = 3): string {
   n = Math.round(n);
   const a = Math.abs(n), sign = n < 0 ? '-' : '';
   if (a < 1e4) return nf.format(n);
   for (let i = 0; i < UNITS.length; i++) {
     const [u, sfx] = UNITS[i];
     if (a < u) continue;
-    const v = Number((a / u).toPrecision(3));
-    if (v >= 1000 && i > 0) return sign + '1.00' + UNITS[i - 1][1];
-    return sign + v.toFixed(v >= 100 ? 0 : v >= 10 ? 1 : 2) + sfx;
+    const v = Number((a / u).toPrecision(digits));
+    if (v >= 1000 && i > 0) return sign + (1).toFixed(digits - 1) + UNITS[i - 1][1];
+    return sign + v.toFixed(Math.max(0, digits - (v >= 100 ? 3 : v >= 10 ? 2 : 1))) + sfx;
   }
   return nf.format(n);
+}
+/** The unit fmt puts on n: '' (up to 9,999), 'K', 'M', 'B' or 'T'. */
+export function unitOf(n: number, digits = 3): string {
+  const m = /[KMBT]$/.exec(fmt(n, digits));
+  return m ? m[0] : '';
 }
 /** Round to 3 significant digits (integers; below 1 is 1). */
 export function sig3(v: number): number {
@@ -133,24 +148,32 @@ export function swipeOf(rate: number): { iv: number; per: number; lo: number; hi
 
 /* ---------- the days ---------- */
 export interface DayParams { total: number; rate: number; pct: number; bcd: number; blk: number }
+/** An unlock that changes a number: `pre` old → new `post`. `dec`: decimals shown (the bulk's %); otherwise fmt. */
+export interface UnlockNum { pre: string; from: number; to: number; post: string; dec?: number }
 const DEF: DayParams[] = [];
 const TITLE: string[] = [];
+const NUM: UnlockNum[] = [];
+/** How an unlock's number is written (the title, and each frame of the count-up). */
+export const unlockNumText = (u: UnlockNum, v: number): string => (u.dec != null ? v.toFixed(u.dec) : fmt(v));
+const numTitle = (u: UnlockNum): string => `${u.pre}${unlockNumText(u, u.from)} → ${unlockNumText(u, u.to)}${u.post}`;
 {
   let cur = { ...BASE };
   for (const [d, c] of UNLOCK_CHANGES) {
     const prev = cur;
     cur = { ...cur, ...c };
     DEF[d] = { total: TOTALS[d], rate: cur.rate, pct: cur.pct, bcd: cur.bcd, blk: sig3((TOTALS[d] * cur.pct) / 100) };
-    TITLE[d] = c.rate != null ? `自動既読 ${fmt(prev.rate)} → ${fmt(cur.rate)} 件/秒`
-      : c.bcd != null ? `一括の休み ${prev.bcd} → ${cur.bcd} 秒`
-      : c.pct != null ? `一括の威力 ${prev.pct} → ${cur.pct}%` : '';
+    const u: UnlockNum | null = c.rate != null ? { pre: '自動既読 ', from: prev.rate, to: cur.rate, post: ' 件/秒' }
+      : c.bcd != null ? { pre: '一括の休み ', from: prev.bcd, to: cur.bcd, post: ' 秒' }
+      : c.pct != null ? { pre: '一括の威力 ', from: prev.pct, to: cur.pct, post: '%', dec: 1 } : null;
+    if (u) { NUM[d] = u; TITLE[d] = numTitle(u); } else TITLE[d] = '';
   }
   TITLE[6] = `自動既読（${BASE.rate} 件/秒）・AI 自動返信`;
   for (let d = 31; d <= LAST_DAY; d++) {
     const prev = DEF[d - 1], total = Math.round(TOTALS[30] * Math.pow(EXTRA_GROWTH, d - 30));
     const rate = d % 2 ? sig3(prev.rate * EXTRA_GROWTH * EXTRA_GROWTH) : prev.rate, blk = sig3((total * cur.pct) / 100);
     DEF[d] = { total, rate, pct: cur.pct, bcd: cur.bcd, blk };
-    TITLE[d] = d % 2 ? `自動既読 ${fmt(prev.rate)} → ${fmt(rate)} 件/秒` : `一括 1 回 ${fmt(prev.blk)} → ${fmt(blk)} 件`;
+    NUM[d] = d % 2 ? { pre: '自動既読 ', from: prev.rate, to: rate, post: ' 件/秒' } : { pre: '一括 1 回 ', from: prev.blk, to: blk, post: ' 件' };
+    TITLE[d] = numTitle(NUM[d]);
   }
   TITLE[1] = `チュートリアル。累計 ${BULK_AT} 件で一括既読`;
   TITLE[2] = '（新機能なし）';
@@ -182,6 +205,8 @@ export function dayParams(d: number): DayParams {
 }
 /** The 解禁 column of the table in docs/balance.md 2. */
 export function unlockTitle(d: number): string { return TITLE[clampDay(d)]; }
+/** The number an unlock changes (old → new), or null when it changes none. */
+export function unlockNum(d: number): UnlockNum | null { return NUM[clampDay(d)] ?? null; }
 /** The small print under an unlock (docs/balance.md 8). */
 export const UNLOCK_NOTE: Record<number, string[]> = {
   1: ['たまった通知を消す'],

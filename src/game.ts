@@ -1,9 +1,12 @@
 /* Game flow: removing cards, auto-read, the bulk, template replies, anger and failure, and the day change (docs/balance.md 4-9). */
-import { BULK_AT, END_DAY, FX, LAST_DAY, MOM, STACK, TL, cumulativeBefore, dayParams, dayTotal, fmt, swipeOf, templateCap } from './balance';
+import {
+  BULK_AT, END_DAY, FX, LAST_DAY, LEFT_DIGITS, MOM, STACK, cumulativeBefore, dayParams, dayTotal, fmt, swipeOf, templateCap, unitOf,
+  unlockNumText,
+} from './balance';
 import { FAIL_COPY, TEMPLATE_AWK, TEMPLATE_TEXT } from './content';
 import { $, SP_POP, env, esc, inner } from './dom';
 import {
-  angerAdd, angerFull, angerOnIgnore, angerOnReply, bulkAllowed, bulkBanned, bulkTake, burstPlan, countItems, dateLabel, dayChange,
+  angerAdd, angerFull, angerOnIgnore, angerOnReply, bulkAllowed, bulkBanned, bulkTake, burstPlan, clearCapMs, countItems, dateLabel, dayChange,
   followUp, followUpAt, gen, makeCard, manual, momNudgeDue, morningSteps, needsReply, nextSwipe, nightCool, rng, tutorialDay,
   unlockSteps, wallpaper, weight, type IgnoreHow, type Notif, type Step,
 } from './logic';
@@ -37,7 +40,7 @@ export function countOne(n: Notif, replied = false): void { countCards([[n, repl
 let streakT = 0;
 function streakTick(k: number): void {
   const now = performance.now(); S.streak = now - S.last < 1400 ? S.streak + k : k; S.last = now;
-  if (S.streak >= 3 && manual(S.day)) {
+  if (S.streak >= 3) {
     showCombo(`${fmt(S.streak)} 連続`, 'streak');
     clearTimeout(streakT); streakT = window.setTimeout(() => hideCombo('streak'), 1400);
   }
@@ -54,10 +57,22 @@ function refill(): void {
     S.queue.push(c);
   }
 }
-/** +N next to a card leaving (Day 6-), and the AI's reply on its decoration cards. */
-function leaveFloat(n: Notif, r: DOMRect | null, dir = 1): void {
+/**
+ * +N next to a card leaving (Day 6-), and the AI's reply on its decoration cards. `hand`: cleared by hand (yellow).
+ * Auto swipes at FX.floatMergeIv or faster float one +N per FX.floatMerge swipes. x scatters +-90px.
+ */
+let mergeK = 0, mergeN = 0;
+function leaveFloat(n: Notif, r: DOMRect | null, dir = 1, hand = false): void {
   if (manual(S.day) || !r) return;
-  floatText('+' + fmt(weight(n)), dir > 0 ? r.right - 70 + Math.random() * 50 : r.left + 20 + Math.random() * 50, r.top + r.height * (0.3 + Math.random() * 0.5));
+  let k = weight(n);
+  if (!hand && swipeIv() <= FX.floatMergeIv) {
+    mergeK += k; mergeN++;
+    if (mergeN < FX.floatMerge) return;
+    k = mergeK; mergeK = 0; mergeN = 0;
+  }
+  const cx = r.left + r.width / 2 + (dir > 0 ? 40 : -40), pr = phone.getBoundingClientRect();
+  const x = Math.max(pr.left + 60, Math.min(pr.right - 60, cx + (Math.random() * 2 - 1) * 90));
+  floatText('+' + fmt(k), x, r.top + r.height * (0.3 + Math.random() * 0.5), hand ? 'y' : '');
   if (n.ai && n.rep && swipeIv() >= FX.ghostIv) floatText(`${n.t}へ「${n.rep}」`, r.left + r.width / 2, r.top - 8, 'ai', FX.aiFloatMs);
 }
 
@@ -136,9 +151,9 @@ export function complete(id: string, how: 'x' | 'swipe' | 'reply', o: FlyOpts = 
     ignored(n, how);
     refill();
     sync(before);
-    leaveFloat(n, r, o.dir ?? 1);
+    leaveFloat(n, r, o.dir ?? 1, true);
   }
-  streakTick(weight(n));
+  streakTick(1);
   if (S.phase === 'fail') return;
   countCards(gone.map(g => [g, how === 'reply' || !!g.ai] as const));
 }
@@ -224,8 +239,8 @@ function burst(shots: Shot[], { t0 = performance.now(), extra = 0, gap }: { t0?:
   const all = shots.length;
   for (const st of plan.steps) setTimeout(() => {
     if (S.log !== log || S.phase === 'fail') return;
-    const part = shots.slice(st.from, Math.min(st.to, all)), last = st.to >= all + (extra ? 1 : 0);
-    const k = last ? extra : 0;
+    // the step that covers index `all` carries the items with no card (it comes first: see burstPlan)
+    const part = shots.slice(st.from, Math.min(st.to, all)), k = extra && st.from <= all && st.to > all ? extra : 0;
     S.pend -= countItems(part.map(s => s.n)) + k;
     countCards(part.map(s => [s.n, s.how === 'reply' || !!s.n.ai] as const), k);
   }, Math.max(0, st.at - (performance.now() - t0)));
@@ -251,11 +266,14 @@ function templateFire(): void {
 }
 
 /* ---------- the bulk: the special move (docs/balance.md 5) ---------- */
-let tauUntil = 0;
+let tauUntil = 0, bulkQueued = false, cdSeen = 0;
 function bulkFire(): void {
   const now = performance.now(), b = $('#bulkBig');
   if (!playing()) return;
-  if (bulkBanned(S.day) || now < S.bulkCdUntil || now < S.busyUntil || !bulkAllowed(S.cleared, S.day, !!S.tut)) {
+  const allowed = !bulkBanned(S.day) && bulkAllowed(S.cleared, S.day, !!S.tut);
+  // pressed just before the cooldown ends: remembered, and fired the moment it ends (frame())
+  if (allowed && now < S.bulkCdUntil && now >= S.bulkCdUntil - FX.bulkBufferMs && now >= S.busyUntil) { bulkQueued = true; return; }
+  if (!allowed || now < S.bulkCdUntil || now < S.busyUntil) {
     if (!env.rm) b.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(-3px)' }, { transform: 'none' }], { duration: 260 });
     return;
   }
@@ -325,7 +343,16 @@ function setAuto(v: boolean): void {
 }
 
 /* ---------- the frame: auto-read, the timer, the counter, the bulk button ---------- */
-let last = performance.now(), disp = 0, shown = -1, lastBump = 0;
+let last = performance.now(), disp = 0, shown = -1, lastBump = 0, shownUnit = '';
+/** The day is cleared: once the counter shows 0 (or after FX.burstMaxMs), this runs. */
+let atZero: (() => void) | null = null, zeroBy = 0;
+/** The counter's unit changed (B -> M -> K -> plain): the pill pops and flashes yellow. */
+function unitPop(): void {
+  if (env.rm) return;
+  const s = SP_POP(), pill = $('#pill');
+  pill.animate([{ transform: 'scale(1.25)' }, { transform: 'none' }], { duration: 220, easing: s.e });
+  pill.animate([{ backgroundColor: 'rgba(255,210,63,.95)' }, { backgroundColor: 'rgba(0,0,0,.24)' }], { duration: 150, easing: 'ease-out' });
+}
 function frame(now: number): void {
   const dt = Math.min(100, now - last);
   last = now;
@@ -339,11 +366,21 @@ function frame(now: number): void {
       disp = target + (disp - target) * Math.exp(-dt / tau);
       if (Math.abs(disp - target) < 0.5) disp = target;
     }
+    if (atZero && now >= zeroBy && disp !== 0) disp = 0;
     const v = Math.round(disp);
     if (v !== shown) {
-      if (v < shown && now - lastBump > 160 && !env.rm) { lastBump = now; const s = SP_POP(); $('#left').animate([{ transform: 'scale(1.12)' }, { transform: 'none' }], { duration: Math.min(s.d, 260), easing: s.e }); }
-      shown = v; $('#left').textContent = fmt(v);
+      const unit = unitOf(v, LEFT_DIGITS);
+      if (v < shown && unit !== shownUnit && v > 0) unitPop();
+      else if (v < shown && now - lastBump > 160 && !env.rm) { lastBump = now; const s = SP_POP(); $('#left').animate([{ transform: 'scale(1.12)' }, { transform: 'none' }], { duration: Math.min(s.d, 260), easing: s.e }); }
+      shown = v; shownUnit = unit; $('#left').textContent = fmt(v, LEFT_DIGITS);
     }
+    if (atZero && shown === 0) { const f = atZero; atZero = null; f(); }
+  }
+  // the bulk's cooldown just ended: a small bounce, and a press remembered from just before fires now
+  if (S.bulkCdUntil && now >= S.bulkCdUntil && cdSeen !== S.bulkCdUntil) {
+    cdSeen = S.bulkCdUntil;
+    if (playing() && !env.rm) { const b = $('#bulkBig'); if (!b.hidden) b.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.06)' }, { transform: 'scale(1)' }], { duration: 180, easing: 'ease-out' }); }
+    if (bulkQueued) { bulkQueued = false; bulkFire(); }
   }
   const on = running && S.autoOn;
   $('#autoToggle').classList.toggle('run', on);
@@ -354,7 +391,7 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 /** Set the counter at once (no spin). */
-export function setCounter(v: number): void { disp = v; shown = Math.round(v); $('#left').textContent = fmt(shown); }
+export function setCounter(v: number): void { disp = v; shown = Math.round(v); shownUnit = unitOf(shown, LEFT_DIGITS); $('#left').textContent = fmt(shown, LEFT_DIGITS); }
 
 /* ---------- fail ---------- */
 export function fail(n: Notif, cause: 'ignore' | 'template'): void {
@@ -385,6 +422,7 @@ export function retry(): void {
 function resetDay(): void {
   S.pend = 0; S.failed = null; S.tut = 0; S.tutReady = false; S.warnUntil = 0; stopNudge();
   S.debt = 0; S.asks = {}; S.momSeen = 0; S.autoGain = 0; S.bulkCdUntil = 0; S.busyUntil = 0; S.streak = 0;
+  bulkQueued = false; atZero = null; mergeK = 0; mergeN = 0; $('#leftOk').hidden = true;
   holdRefill(0); clearFx(); hideCombo();
   ['#fail', '#end', '#share'].forEach(s => $(s).classList.remove('show'));
   $('#bigcap').classList.remove('show');
@@ -450,10 +488,24 @@ function dayClear(): void {
   $('#clearK').textContent = `Day ${S.day}`;
   $('#clearT').innerHTML = `${t.toFixed(1)}<small>秒</small>でクリア`;
   $('#clearBest').hidden = !best;
-  const cap = $('#clearCap');
+  // the counter lands on 0, rests, the 0 pops with a check; then the caption
+  const day = S.day, log = S.log;
+  zeroBy = performance.now() + FX.burstMaxMs;
+  atZero = () => setTimeout(() => {
+    if (S.log !== log || S.phase !== 'clear') return;
+    $('#leftOk').hidden = false;
+    if (!env.rm) {
+      $('#left').animate([{ transform: 'scale(1.6)' }, { transform: 'none' }], { duration: FX.zeroPopMs, easing: SP_POP().e });
+      $('#leftOk').animate([{ transform: 'scale(0)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: FX.zeroPopMs, easing: SP_POP().e });
+    }
+    setTimeout(() => { if (S.log === log && S.phase === 'clear') clearCaption(day); }, env.rm ? 0 : FX.zeroPopMs);
+  }, env.rm ? 0 : FX.zeroHoldMs);
+}
+function clearCaption(day: number): void {
+  const cap = $('#clearCap'), ms = clearCapMs(day);
   cap.classList.add('show');
-  if (!env.rm) cap.animate([{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none', offset: 0.15 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }], { duration: TL.clearMs });
-  setTimeout(() => { cap.classList.remove('show'); runSteps(dayChange(S.day, env.rm)); }, TL.clearMs);
+  if (!env.rm) cap.animate([{ opacity: 0, transform: 'scale(.92)' }, { opacity: 1, transform: 'none', offset: 0.15 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }], { duration: ms });
+  setTimeout(() => { cap.classList.remove('show'); runSteps(dayChange(day, env.rm)); }, ms);
 }
 
 /* ---------- the day change: night -> unlocks -> morning -> alarm -> fill -> START (docs/balance.md 8) ---------- */
@@ -499,14 +551,31 @@ async function step(st: Step, my: number): Promise<void> {
     }
     case 'unlock': {
       if (!black.classList.contains('show')) black.classList.add('show');
-      const u = st.u!, card = $('#unl');
-      $('#unlK').textContent = u.head; $('#unlT').textContent = u.title; $('#unlB').textContent = u.body; $('#unlB').hidden = !u.body;
+      const u = st.u!, card = $('#unl'), title = $('#unlT');
+      $('#unlK').textContent = u.head; title.textContent = u.title; $('#unlB').textContent = u.body; $('#unlB').hidden = !u.body;
       card.classList.add('show'); card.classList.remove('tappable');
       if (!env.rm) card.animate([{ opacity: 0, transform: 'translateY(16px) scale(.96)' }, { opacity: 1, transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.2,.9,.3,1)' });
+      // old -> new: the new value counts up from the old one
+      const num = u.num;
+      if (num && !env.rm) {
+        const head = `${num.pre}${unlockNumText(num, num.from)} → `, t0 = performance.now();
+        const tick = (t: number): void => {
+          if (my !== tl) return;
+          const k = Math.min(1, (t - t0) / FX.unlockCountMs), e = 1 - Math.pow(1 - k, 3);
+          title.textContent = k < 1 ? head + unlockNumText(num, num.from + (num.to - num.from) * e) + num.post : u.title;
+          if (k < 1) requestAnimationFrame(tick);
+        };
+        tick(t0);
+      }
+      // a tap in the first unlockMinMs is kept, and moves on once that time is up
+      let tapped = false;
+      const early = (): void => { tapped = true; };
+      black.addEventListener('pointerup', early);
       await wait(st.ms);
+      black.removeEventListener('pointerup', early);
       if (my !== tl) return;
       card.classList.add('tappable');
-      await tapOn(black);
+      if (!tapped) await tapOn(black);
       return;
     }
     case 'ending': case 'trueend': {
